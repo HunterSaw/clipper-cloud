@@ -1,6 +1,8 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import math
+import zipfile
+import xml.etree.ElementTree as ET
 import subprocess
 import streamlit as st
 import psycopg
@@ -31,6 +33,37 @@ button[kind=primary]{background:#c6fa68!important;color:#141a0d!important;border
 st.markdown('<div class="brand"><b>◩</b> CLIPPER　 /　 СТУДИЯ</div><h1>Длинное видео.<br><span>Один яркий момент.</span></h1>',unsafe_allow_html=True)
 st.write("Выберем фрагмент с речью и добавим субтитры. Весь кадр останется в ролике.")
 st.markdown('<div class="wave">'+''.join(f'<i style="height:{8+int(49*abs(math.sin(i*3.8)*math.cos(i*.22)))}px"></i>' for i in range(92))+'</div>',unsafe_allow_html=True)
+
+def offer_text(path):
+    with zipfile.ZipFile(path) as doc:
+        root=ET.fromstring(doc.read("word/document.xml"))
+    lines=[]
+    counts=[0]*9
+    for p in root.findall(".//{*}p"):
+        line="".join(t.text or "" for t in p.findall(".//{*}t")).strip()
+        if not line:
+            continue
+        num=p.find("./{*}pPr/{*}numPr")
+        if num is not None:
+            level=int(next(iter(num.find("{*}ilvl").attrib.values())))
+            if next(iter(num.find("{*}numId").attrib.values()))=="1":
+                counts[level]+=1
+                counts[level+1:]=[0]*(8-level)
+                line=".".join(map(str,counts[:level+1]))+". "+line
+            else:
+                line="• "+line
+        lines.append(line)
+    return "\n\n".join(lines)
+
+offer=Path(__file__).with_name("oferta.docx")
+if not offer.is_file():
+    st.error("В корне репозитория не хватает файла oferta.docx.")
+    st.stop()
+with st.expander("Публичная оферта · Читать и скачать",expanded=st.query_params.get("offer")=="1"):
+    with st.container(height=380):
+        st.text(offer_text(offer))
+    st.download_button("Скачать оферту (.docx)",offer.read_bytes(),"oferta.docx",
+                       "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
 
 @st.cache_resource
 def model():
@@ -79,7 +112,13 @@ def studio():
     used,active,until,bonus=state(url,name)
     limit=2+int(bonus)
     left,right=st.columns([4,1])
-    left.write(name+" · "+("Безлимит до "+until.strftime("%d.%m.%Y %H:%M %Z") if active else f"Бесплатно осталось: {max(0,limit-used)} из {limit}"))
+    remaining=max(0,limit-used)
+    left.metric("Осталось нарезок", "∞ Безлимит" if active else f"{remaining} из {limit}")
+    if active:
+        left.caption(f"{name} · PRO до {until:%d.%m.%Y %H:%M %Z} · до 6 за раз")
+    else:
+        left.progress(remaining/limit)
+        left.caption(f"{name} · 2 стартовые нарезки · "+("бонус Telegram получен" if bonus else "+1 за Telegram"))
     if right.button("Выйти"):
         revoke(url,ss.session_token)
         st.session_state.clear()
@@ -101,6 +140,7 @@ def studio():
                     del ss.gift_nonce
                     st.rerun()
     if not active:
+        st.markdown("[Открыть публичную оферту перед оплатой](https://clipper-streams.streamlit.app/?offer=1)")
         offers(url,name,bonus)
     if active or used<limit:
         with st.container(border=True):
@@ -111,6 +151,8 @@ def studio():
                 source=st.text_input("YouTube или запись Twitch",placeholder="https://www.youtube.com/watch?v=…").strip()
             st.caption("От 30 секунд до 35 минут · Только записи, на которые у тебя есть права")
             count=st.selectbox("Сколько клипов сделать?",list(range(1,1+(6 if active else limit-used))))
+            if not active:
+                st.caption(f"Если готовы все выбранные клипы, останется: {remaining-count} из {limit}.")
             st.caption("Моменты не пересекаются. Если их меньше, получишь только найденные."+
                        (" PRO: до 6 за раз." if active else " Один готовый клип = одна нарезка."))
             if st.button("Начать нарезку →",type="primary",disabled=not source,use_container_width=True):
