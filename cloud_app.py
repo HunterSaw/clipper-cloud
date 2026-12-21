@@ -16,23 +16,34 @@ from engine import render, levels, candidates, select
 
 st.set_page_config(page_title="Clipper • Студия",page_icon="✂",layout="centered")
 st.markdown("""<style>
-.stApp{background:radial-gradient(ellipse at 85% 0%,#262043,transparent 48%),#101017;color:#f5f4ff}
-header[data-testid=stHeader]{background:transparent}
-.block-container{padding-top:3.5rem;max-width:920px}
-h1{font-size:clamp(36px,6vw,62px)!important;letter-spacing:-.05em;line-height:1.04!important}
-h1 span{color:#c6fa68}
-div[data-testid=stVerticalBlockBorderWrapper]{border-radius:22px}
-button[kind=primary]{background:#c6fa68!important;color:#141a0d!important;border:0;font-weight:750;min-height:48px}
-.stButton button,.stDownloadButton button{border-radius:14px}
-.brand{font-weight:900;letter-spacing:.12em;font-size:15px}
-.brand b{color:#c6fa68;font-size:23px}
-.wave{display:flex;align-items:center;gap:4px;height:62px;overflow:hidden;margin:20px 0}
-.wave i{flex:1;border-radius:6px;background:#514972}
-.wave i:nth-child(n+32):nth-child(-n+58){background:#c6fa68}
-</style>""",unsafe_allow_html=True)
-st.markdown('<div class="brand"><b>◩</b> CLIPPER　 /　 СТУДИЯ</div><h1>Длинное видео.<br><span>Один яркий момент.</span></h1>',unsafe_allow_html=True)
-st.write("Выберем фрагмент с речью и добавим субтитры. Весь кадр останется в ролике.")
-st.markdown('<div class="wave">'+''.join(f'<i style="height:{8+int(49*abs(math.sin(i*3.8)*math.cos(i*.22)))}px"></i>' for i in range(92))+'</div>',unsafe_allow_html=True)
+header[data-testid="stHeader"],[data-testid="stToolbar"],[data-testid="stToolbarActions"],
+[data-testid="stMainMenu"],#MainMenu,.stDeployButton,[data-testid="stDecoration"]{display:none!important}
+.stApp{background:radial-gradient(ellipse at 85% 0%,#172f39,transparent 48%),#0b1017;color:#f3f7fc}
+.block-container{padding-top:1.4rem!important;max-width:960px;padding-bottom:4rem}
+.mast{display:flex;align-items:center;gap:10px;font:800 23px Arial;letter-spacing:-1px}
+.mast b{display:grid;place-items:center;background:#63f3cb;color:#0b171b;border-radius:10px;width:35px;height:35px;font-size:17px}
+.mast small{margin-left:auto;font:12px monospace;color:#a8c1cb;letter-spacing:1px}
+.poster{isolation:isolate;position:relative;overflow:hidden;border-radius:26px;padding:38px 34px;margin-top:22px;background:linear-gradient(115deg,#152331 36%,#194453 77%,#137c78);border:1px solid #ffffff19}
+.poster h1{font:800 clamp(32px,5vw,54px)/1.05 Arial!important;letter-spacing:-.05em;padding:0;color:white}
+.poster em{font-style:normal;color:#71f5d1}
+.poster p{color:#c2d6df;font-size:15px;margin:17px 0 0;max-width:52%}
+.film{position:absolute;right:10%;top:12%;width:16%;height:76%;transform:rotate(10deg);background:linear-gradient(145deg,#a3ffe4,#40cdb4);border-radius:20px;box-shadow:13px 9px 0 #0b414f,26px 18px 0 #ffffff25;display:grid;place-items:center;color:#103b43;font:bold 40px Arial}
+.film:after{content:"9 : 16";position:absolute;bottom:12px;font:700 12px monospace}
+[data-testid=stForm],[data-testid=stVerticalBlockBorderWrapper]>div:first-child:has(>div[data-testid=stVerticalBlock]){border-radius:20px}
+[data-testid=stForm]{background:#121c28;border:1px solid #29394b;padding:24px}
+[data-testid=stMetricValue]{color:#71f5d1;font-weight:750}
+[data-testid=stProgress] [role=progressbar]>div>div{background:#63f3cb}
+.stApp button[kind=primary],.stApp button[kind=primaryFormSubmit]{background:#63f3cb!important;color:#09251e!important;border:0;min-height:48px}
+.stApp button[kind=primary]:hover,.stApp button[kind=primaryFormSubmit]:hover{background:#a3ffe4!important}
+.stApp button{border-radius:12px}
+.stApp a:not([data-testid=stLinkButton] a){color:#71f5d1}
+[data-testid=stFormSubmitButton] button{width:100%}
+@media(max-width:620px){.poster{padding:24px 18px}.film{display:none}.poster p{max-width:100%}.mast small{font-size:10px}.block-container{padding-inline:16px}}
+</style>
+<div class="mast"><b>▶</b>Clipper<small style="color:#71f5d1;border:1px solid #39746c;padding:6px 10px;border-radius:24px">БЕТА-ВЕРСИЯ</small></div>
+<div class="poster"><div class="film">▶</div><h1>Из стрима —<br><em>в короткий клип</em></h1>
+<p>Найдём яркие моменты, сохраним весь кадр и добавим субтитры с подсветкой слов.</p></div>
+""",unsafe_allow_html=True)
 
 def offer_text(path):
     with zipfile.ZipFile(path) as doc:
@@ -217,3 +228,7 @@ except psycopg.Error:
     st.error("Нет связи с базой аккаунтов. Проверь DATABASE_URL и доступность базы.")
 except Exception:
     st.error("Обработка остановилась. Проверь формат и наличие звука или попробуй более короткий MP4.")
+
+st.divider()
+st.markdown("Поддержка в Telegram · [@clippersupport](https://t.me/clippersupport)")
+st.caption("Это бета-версия Clipper. Если заметишь ошибку или захочешь предложить улучшение, напиши нам.")
