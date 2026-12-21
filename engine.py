@@ -1,11 +1,11 @@
 import json
 import math
 import subprocess
+from struct import iter_unpack
 from pathlib import Path
 from bisect import bisect_left
 import ffmpeg
 import requests
-from pydub import AudioSegment
 
 
 def levels(src):
@@ -14,8 +14,9 @@ def levels(src):
     values = []
     with subprocess.Popen(cmd, stdout=subprocess.PIPE) as proc:
         while data := proc.stdout.read(32000):
-            audio = AudioSegment(data, sample_width=2, frame_rate=16000, channels=1)
-            values.append(max(-80, audio.dBFS))
+            mean_square = sum(s*s for (s,) in iter_unpack("<h", data)) / (len(data)//2)
+            db = 10 * math.log10(mean_square / 32768**2) if mean_square else -80
+            values.append(max(-80, db))
         if proc.wait() or not values:
             raise ValueError("Не удалось прочитать звук.")
     return values

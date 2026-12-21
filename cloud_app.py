@@ -1,47 +1,120 @@
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import math
 import subprocess
-from tempfile import TemporaryDirectory
-
 import streamlit as st
+import psycopg
 from faster_whisper import WhisperModel
-from engine import candidates, levels, render, select
+from accounts import login
+from billing import setup, state, finish, offers
+from source import download
+from engine import render, levels, candidates, select
 
-st.set_page_config(page_title="Clipper")
-st.title("Clipper — видео в Shorts")
-MAX_MINUTES = 35
-st.caption(f"Один клип из файла с речью: 30 секунд — {MAX_MINUTES} минут, до 80 МБ.")
-
+st.set_page_config(page_title="Clipper • Студия",page_icon="✂",layout="centered")
+st.markdown("""<style>
+.stApp{background:radial-gradient(ellipse at 85% 0%,#262043,transparent 48%),#101017;color:#f5f4ff}
+header[data-testid=stHeader]{background:transparent}
+.block-container{padding-top:3.5rem;max-width:920px}
+h1{font-size:clamp(36px,6vw,62px)!important;letter-spacing:-.05em;line-height:1.04!important}
+h1 span{color:#c6fa68}
+div[data-testid=stVerticalBlockBorderWrapper]{border-radius:22px}
+button[kind=primary]{background:#c6fa68!important;color:#141a0d!important;border:0;font-weight:750;min-height:48px}
+.stButton button,.stDownloadButton button{border-radius:14px}
+.brand{font-weight:900;letter-spacing:.12em;font-size:15px}
+.brand b{color:#c6fa68;font-size:23px}
+.wave{display:flex;align-items:center;gap:4px;height:62px;overflow:hidden;margin:20px 0}
+.wave i{flex:1;border-radius:6px;background:#514972}
+.wave i:nth-child(n+32):nth-child(-n+58){background:#c6fa68}
+</style>""",unsafe_allow_html=True)
+st.markdown('<div class="brand"><b>◩</b> CLIPPER　 /　 СТУДИЯ</div><h1>Длинное видео.<br><span>Один яркий момент.</span></h1>',unsafe_allow_html=True)
+st.write("Выберем фрагмент с речью и добавим субтитры. Весь кадр останется в ролике.")
+st.markdown('<div class="wave">'+''.join(f'<i style="height:{8+int(49*abs(math.sin(i*3.8)*math.cos(i*.22)))}px"></i>' for i in range(92))+'</div>',unsafe_allow_html=True)
 
 @st.cache_resource
-def whisper():
-    return WhisperModel("tiny", device="cpu", compute_type="int8", cpu_threads=2)
+def model():
+    return WhisperModel("tiny",device="cpu",compute_type="int8",cpu_threads=2)
 
-
-upload = st.file_uploader("Видео", type=["mp4", "mkv", "mov", "webm"])
-if st.button("Нарезать", disabled=upload is None):
-    st.session_state.pop("clip", None)
+def studio():
     try:
-        with st.spinner("Распознаю речь и монтирую…"), TemporaryDirectory() as tmp:
-            src = Path(tmp) / ("source" + Path(upload.name).suffix)
-            src.write_bytes(upload.getbuffer())
-            duration = float(subprocess.check_output(
-                ["ffprobe", "-v", "error", "-show_entries", "format=duration",
-                 "-of", "csv=p=0", str(src)], timeout=20))
-            if not math.isfinite(duration) or not 30 <= duration <= MAX_MINUTES * 60:
-                raise ValueError(f"Нужно видео длительностью от 30 секунд до {MAX_MINUTES} минут.")
-            segments, _ = whisper().transcribe(str(src), word_timestamps=True, vad_filter=True)
-            words = [(w.start, w.end, w.word.strip()) for seg in segments
-                     for w in (seg.words or []) if w.word.strip()]
-            clips = select(candidates(words, duration, levels(src)), 1, "", lambda _: None)
-            if not clips:
-                raise ValueError("Не удалось найти фрагмент с речью.")
-            dest = Path(tmp) / "short.mp4"
-            render(src, dest, words, *clips[0], compact=True)
-            st.session_state.clip = dest.read_bytes()
-    except Exception as err:
-        st.error(f"Не удалось обработать видео: {err}")
-
-if "clip" in st.session_state:
-    st.video(st.session_state.clip)
-    st.download_button("Скачать MP4", st.session_state.clip, "short.mp4", "video/mp4")
+        url=st.secrets["DATABASE_URL"]
+    except (FileNotFoundError,KeyError):
+        st.warning("Для запуска студии владелец должен добавить DATABASE_URL в Secrets.")
+        return
+    if "user" not in st.session_state:
+        st.subheader("Два первых клипа бесплатно")
+        st.caption("+1 клип за Telegram · Безлимит за 100 ₽ в месяц.")
+        mode=st.radio("Аккаунт",["Создать аккаунт","Войти"],horizontal=True)
+        with st.form("auth",clear_on_submit=True):
+            name=st.text_input("Логин",help="Латиница, цифры и _")
+            pw=st.text_input("Пароль · минимум 10 символов",type="password")
+            if st.form_submit_button(mode,type="primary"):
+                st.session_state.user=login(url,name,pw,mode=="Создать аккаунт")
+                st.rerun()
+        return
+    name=st.session_state.user
+    setup(url)
+    used,active,until,bonus=state(url,name)
+    limit=2+int(bonus)
+    left,right=st.columns([4,1])
+    left.write(name+" · "+("Безлимит до "+until.strftime("%d.%m.%Y %H:%M %Z") if active else f"Бесплатно осталось: {max(0,limit-used)} из {limit}"))
+    if right.button("Выйти"):
+        st.session_state.clear()
+        st.rerun()
+    if not active:
+        offers(url,name,bonus)
+    if active or used<limit:
+        with st.container(border=True):
+            mode=st.radio("Источник",["Файл","Ссылка"],horizontal=True)
+            if mode=="Файл":
+                source=st.file_uploader("Видео до 80 МБ",type=["mp4","mov","mkv","webm"])
+            else:
+                source=st.text_input("YouTube или запись Twitch",placeholder="https://www.youtube.com/watch?v=…").strip()
+            st.caption("От 30 секунд до 35 минут · Только записи, на которые у тебя есть права")
+            if st.button("Создать клип →",type="primary",disabled=not source,use_container_width=True):
+                with TemporaryDirectory() as tmp:
+                    folder=Path(tmp)
+                    bar=st.progress(5,"Подготовка записи")
+                    if mode=="Файл":
+                        src=folder/"input.mp4"
+                        src.write_bytes(source.getbuffer())
+                    else:
+                        src=download(source,folder)
+                    t=float(subprocess.check_output(["ffprobe","-v","error","-show_entries","format=duration","-of","csv=p=0",str(src)],timeout=25))
+                    if not 30<=t<=2100:
+                        raise ValueError("Выбери запись от 30 секунд до 35 минут.")
+                    bar.progress(12,"Распознаём речь")
+                    segs,_=model().transcribe(str(src),word_timestamps=True,vad_filter=True)
+                    words=[]
+                    for seg in segs:
+                        words.extend((w.start,w.end,w.word.strip()) for w in seg.words or [] if w.word.strip())
+                        bar.progress(min(74,12+int(62*seg.end/t)),"Распознаём речь")
+                    bar.progress(76,"Ищем выразительный фрагмент")
+                    clips=select(candidates(words,t,levels(src)),1,"",lambda _:None)
+                    if not clips:
+                        raise ValueError("Не нашли речь. Попробуй другую запись.")
+                    bar.progress(88,"Добавляем субтитры")
+                    out=folder/"short.mp4"
+                    render(src,out,words,*clips[0],compact=True)
+                    data=out.read_bytes()
+                    if not data or not finish(url,name):
+                        raise ValueError("Клип не сохранён. Обнови страницу и проверь лимит.")
+                    st.session_state.result=(data,clips[0])
+                st.rerun()
+    if "result" in st.session_state:
+        data,(a,b)=st.session_state.result
+        with st.container(border=True):
+            video,info=st.columns([2,3])
+            video.video(data)
+            info.subheader("Клип готов")
+            info.write(f"{b-a:.0f} секунд · 9:16 · MP4")
+            info.caption(f"В оригинале: {int(a)//60}:{int(a)%60:02} — {int(b)//60}:{int(b)%60:02}")
+            info.download_button("Скачать MP4",data,"clipper.mp4","video/mp4",type="primary")
+            info.caption("Скачай до выхода из аккаунта или обновления страницы.")
+try:
+    studio()
+except ValueError as e:
+    st.error(str(e))
+except psycopg.Error:
+    st.error("Нет связи с базой аккаунтов. Проверь DATABASE_URL и доступность базы.")
+except Exception:
+    st.error("Обработка остановилась. Проверь формат и наличие звука или попробуй более короткий MP4.")
