@@ -1,78 +1,127 @@
+"""Strict source parsing and bounded downloads; no arbitrary URL fetching."""
 import re
 import json
 import subprocess
 import math
+import shutil
 from urllib.parse import urlsplit, parse_qs
 from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError
 
+MAX_BYTES = 240 * 1024**2
+MIN_DURATION = 30
+MAX_DURATION = 2100
+
+
 def inspect_video(path):
     try:
-        result=json.loads(subprocess.check_output(["ffprobe","-v","error","-protocol_whitelist","file,pipe",
-            "-show_entries","stream=codec_type,duration:format=duration","-of","json",str(path)],timeout=30))
-        streams=result.get("streams",[])
-        types={s.get("codec_type") for s in streams}
+        result = json.loads(subprocess.check_output([
+            "ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
+            "-show_entries", "stream=codec_type,duration:format=duration", "-of", "json", str(path)], timeout=30))
+        streams = result.get("streams", [])
+        types = {s.get("codec_type") for s in streams}
         if "video" not in types:
             raise ValueError("В файле не найдена видеодорожка.")
         if "audio" not in types:
-            raise ValueError("В записи нет звуковой дорожки. Выбери видео со звуком.")
-        times=[result.get("format",{})]+streams
-        durations=[float(s["duration"]) for s in times if s.get("duration") not in (None,"N/A")]
-        if not durations or not math.isfinite(max(durations)):
-            raise ValueError("Не удалось определить длительность. Экспортируй запись в MP4.")
+            raise ValueError("В записи нет звука. Выберите видео со звуковой дорожкой.")
+        durations = [float(s["duration"]) for s in [result.get("format", {}), *streams]
+                     if s.get("duration") not in (None, "N/A")]
+        if not durations or not all(math.isfinite(d) and d > 0 for d in durations):
+            raise ValueError("Не удалось определить длительность. Экспортируйте запись в MP4.")
         return max(durations)
-    except (subprocess.SubprocessError,json.JSONDecodeError):
-        raise ValueError("Файл не читается. Загрузи завершённую запись MP4 с видео и звуком.") from None
+    except (subprocess.SubprocessError, json.JSONDecodeError, OSError):
+        raise ValueError("Файл не читается. Нужна завершённая запись с видео и звуком; проверьте FFmpeg.") from None
+
 
 def canonical(url):
-    u = urlsplit(url.strip())
-    host = u.hostname
+    raw = url.strip()
+    if not raw or len(raw) > 2048 or any(ch.isspace() for ch in raw):
+        raise ValueError("Введите одну корректную ссылку на YouTube или Twitch.")
+    if "://" not in raw:
+        raw = "https://" + raw
+    try:
+        u = urlsplit(raw)
+        host = (u.hostname or "").lower()
+        if u.scheme not in ("http", "https") or u.username or u.password or u.port not in (None, 80, 443):
+            raise ValueError()
+    except ValueError:
+        raise ValueError("Разрешены только обычные HTTP/HTTPS-ссылки YouTube и Twitch.") from None
     path = u.path.strip("/")
-    if host in ("twitch.tv","www.twitch.tv","m.twitch.tv") and re.fullmatch(r"videos/\d+",path):
-        return "https://www.twitch.tv/"+path
+    if host in ("twitch.tv", "www.twitch.tv", "m.twitch.tv"):
+        if re.fullmatch(r"videos/\d+", path):
+            return "https://www.twitch.tv/" + path
+        if re.fullmatch(r"[A-Za-z0-9_]+/clip/[A-Za-z0-9_-]+", path):
+            return "https://clips.twitch.tv/" + path.rsplit("/", 1)[1]
+    if host == "clips.twitch.tv" and re.fullmatch(r"[A-Za-z0-9_-]+", path):
+        return "https://clips.twitch.tv/" + path
     key = ""
-    if host == "youtu.be":
+    if host in ("youtu.be", "www.youtu.be"):
         key = path
-    elif host in ("youtube.com","www.youtube.com","m.youtube.com"):
+    elif host in ("youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtube-nocookie.com", "www.youtube-nocookie.com"):
         if path == "watch":
-            key = parse_qs(u.query).get("v",[""])[0]
-        elif path.startswith(("live/","shorts/")):
-            key = path.split("/",1)[1]
-    if re.fullmatch(r"[\w-]{11}",key,re.ASCII):
-        return "https://www.youtube.com/watch?v="+key
-    raise ValueError("Нужна ссылка на YouTube или Twitch в формате twitch.tv/videos/123456.")
+            keys = parse_qs(u.query).get("v", [])
+            key = keys[0] if len(keys) == 1 else ""
+        elif path.startswith(("live/", "shorts/", "embed/", "v/")):
+            key = path.split("/", 1)[1]
+    if re.fullmatch(r"[A-Za-z0-9_-]{11}", key):
+        return "https://www.youtube.com/watch?v=" + key
+    raise ValueError("Нужна ссылка на видео YouTube, запись twitch.tv/videos/123456 или публичный Twitch-клип. Ссылки на каналы и плейлисты не подходят.")
 
-def download(url, folder):
+
+def runtime_options():
+    return {name: {"path": path} for name in ("deno", "node", "quickjs", "bun")
+            if (path := shutil.which(name))}
+
+
+def download(url, folder, progress=None):
     link = canonical(url)
-    limit = 240*1024**2
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        raise ValueError("На сервере не установлен FFmpeg. Обратитесь к администратору.")
+
     def check(info, *, incomplete=False):
-        if info.get("is_live") or info.get("live_status") in ("is_live","is_upcoming"):
-            raise ValueError("Дождись окончания эфира.")
-        if not incomplete and info.get("duration") and not 30 <= info["duration"] <= 2100:
-            raise ValueError("Нужна готовая запись от 30 секунд до 35 минут с известной длительностью.")
+        if info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming", "post_live"):
+            return "Дождитесь окончания эфира и обработки записи площадкой."
+        duration = info.get("duration")
+        if not incomplete and (not isinstance(duration, (int, float)) or not math.isfinite(duration)
+                               or not MIN_DURATION <= duration <= MAX_DURATION):
+            return "Нужна запись от 30 секунд до 35 минут. Для длинного VOD загрузите отрывок файлом."
+        size = info.get("filesize")
+        if size and size > MAX_BYTES:
+            return "Запись превышает 240 МБ. Загрузите сжатый файл."
+
+    downloaded = {}
     def guard(data):
-        if data.get("downloaded_bytes",0)>limit:
-            raise ValueError("Запись превышает 240 МБ. Загрузи сжатый файл.")
-    options = dict(outtmpl=str(folder/"record.%(ext)s"), noplaylist=True,
-        format="b[height<=480]/bv[height<=480]+ba/b[height<=720]/bv[height<=720]+ba/b/bv+ba",
-        merge_output_format="mp4/mkv",
-        match_filter=check, max_filesize=limit, progress_hooks=[guard],
-        socket_timeout=20, retries=2, quiet=True, noprogress=True)
+        filename = data.get("filename", "stream")
+        downloaded[filename] = data.get("downloaded_bytes", 0)
+        if sum(downloaded.values()) > MAX_BYTES or sum(p.stat().st_size for p in folder.iterdir() if p.is_file()) > MAX_BYTES:
+            raise ValueError("Запись превышает 240 МБ. Загрузите сжатый файл.")
+        if progress and data.get("status") == "downloading":
+            total = data.get("total_bytes") or data.get("total_bytes_estimate") or 0
+            progress(min(.99, downloaded[filename] / total) if total else None)
+
+    options = dict(outtmpl=str(folder / "record.%(ext)s"), noplaylist=True,
+                   format="bv*[height<=720]+ba/b[height<=720]",
+                   merge_output_format="mp4", match_filter=check, max_filesize=MAX_BYTES,
+                   progress_hooks=[guard], socket_timeout=20, retries=3, fragment_retries=3,
+                   extractor_retries=3, concurrent_fragment_downloads=1,
+                   js_runtimes=runtime_options(), quiet=True, noprogress=True)
     try:
         with YoutubeDL(options) as dl:
-            dl.extract_info(link,download=True)
+            result = dl.extract_info(link, download=True)
+            if result is None:
+                raise ValueError("Запись пропущена: нужна публичная обработанная запись от 30 секунд до 35 минут и до 240 МБ.")
     except DownloadError as exc:
-        reason=str(exc).lower()
-        if "403" in reason or "sign in" in reason or "bot" in reason:
-            msg="Сервис ограничил доступ с облачного сервера. Загрузи свою запись через «Файл»."
-        elif "private" in reason or "subscriber" in reason or "members" in reason:
-            msg="Запись закрыта или доступна только подписчикам. Нужна публичная запись или файл."
+        reason = str(exc).lower()
+        if any(s in reason for s in ("private", "subscriber", "members", "not available", "404")):
+            msg = "Запись закрыта, удалена или доступна только подписчикам. Выберите публичную запись либо файл."
+        elif any(s in reason for s in ("403", "429", "sign in", "bot", "po token", "challenge")):
+            msg = "Площадка ограничила загрузку с этого сервера. Проверьте JS-runtime и актуальность yt-dlp в диагностике; если блокировка сохраняется, загрузите свой файл."
         elif "format" in reason:
-            msg="Не найден доступный формат видео со звуком. Попробуй загрузить MP4."
+            msg = "Не найден доступный формат до 720p со звуком. Проверьте yt-dlp и JS-runtime либо загрузите MP4."
         else:
-            msg="Скачать запись не удалось. Проверь, что она опубликована и обработана площадкой, или выбери «Файл»."
+            msg = "Не удалось скачать запись. Проверьте публикацию и доступность видео, затем повторите или загрузите файл."
         raise ValueError(msg) from None
-    files = [p for p in folder.glob("record.*") if p.suffix in (".mp4",".mkv",".webm",".ts",".mov")]
-    if len(files)!=1 or files[0].stat().st_size>limit:
-        raise ValueError("Не удалось получить видео до 240 МБ. Попробуй файл.")
+    files = [p for p in folder.glob("record.*") if p.suffix.lower() in (".mp4", ".mkv", ".webm", ".ts", ".mov")]
+    if len(files) != 1 or not 0 < files[0].stat().st_size <= MAX_BYTES:
+        raise ValueError("Не удалось получить видео до 240 МБ. Попробуйте загрузить файл.")
     return files[0]

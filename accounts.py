@@ -7,12 +7,25 @@ from argon2.exceptions import VerifyMismatchError
 
 ph = PasswordHasher()
 def db(url):
-    return psycopg.connect(url,connect_timeout=10,sslmode="require")
+    # Explicit sslmode in the DSN is honoured (e.g. a local test database).
+    from psycopg.conninfo import conninfo_to_dict
+    options = conninfo_to_dict(url)
+    return psycopg.connect(url,connect_timeout=10,sslmode=options.get("sslmode", "require"))
 
 def login(url,name,password,new):
+    if new:
+        raise ValueError("Регистрация доступна только после подтверждения Telegram.")
     name=name.lower().strip()
     if not re.fullmatch("[a-z0-9_]{3,32}",name) or not 10<=len(password)<=128:
         raise ValueError("Логин: 3–32 латинские буквы, цифры или _. Пароль: 10–128 символов.")
+    # Commit the attempt even on a bad password; session resets must not bypass it.
+    with db(url) as c:
+        c.execute("SELECT pg_advisory_xact_lock(hashtext(%s))",("auth:"+name,))
+        c.execute("DELETE FROM studio_auth_attempts WHERE attempted_at<now()-interval '1 day'")
+        attempts=c.execute("SELECT count(*) FROM studio_auth_attempts WHERE uname=%s AND attempted_at>now()-interval '10 minutes'",(name,)).fetchone()[0]
+        if attempts>=10:
+            raise ValueError("Слишком много попыток входа. Повторите через 10 минут.")
+        c.execute("INSERT INTO studio_auth_attempts(uname) VALUES (%s)",(name,))
     with db(url) as c:
         c.execute("""CREATE TABLE IF NOT EXISTS clipper_accounts(
             username text primary key, passhash text not null, used int not null default 0,
@@ -22,17 +35,26 @@ def login(url,name,password,new):
                              (name,ph.hash(password))).rowcount:
                 raise ValueError("Логин занят.")
         else:
-            row=c.execute("SELECT passhash FROM clipper_accounts WHERE username=%s",(name,)).fetchone()
+            row=c.execute("SELECT passhash,blocked FROM clipper_accounts WHERE username=%s",(name,)).fetchone()
             try:
-                if not row:
+                if not row or row[1]:
                     raise VerifyMismatchError()
                 ph.verify(row[0],password)
             except VerifyMismatchError:
                 raise ValueError("Проверь логин и пароль.") from None
+        c.execute("DELETE FROM studio_auth_attempts WHERE uname=%s",(name,))
     return name
 
 def prepare(url):
     with db(url) as c:
+        c.execute("""CREATE TABLE IF NOT EXISTS clipper_accounts(
+            username text primary key, passhash text not null, used int not null default 0,
+            until_at timestamptz, subscribed boolean not null default false)""")
+        c.execute("ALTER TABLE clipper_accounts ADD COLUMN IF NOT EXISTS blocked boolean NOT NULL DEFAULT false")
+        c.execute("ALTER TABLE clipper_accounts ADD COLUMN IF NOT EXISTS extra_clips integer NOT NULL DEFAULT 0")
+        c.execute("ALTER TABLE clipper_accounts ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now()")
+        c.execute("CREATE TABLE IF NOT EXISTS studio_auth_attempts(uname text NOT NULL, attempted_at timestamptz NOT NULL DEFAULT now())")
+        c.execute("CREATE INDEX IF NOT EXISTS studio_auth_attempts_user_time ON studio_auth_attempts(uname,attempted_at)")
         c.execute("""CREATE TABLE IF NOT EXISTS studio_sessions(
             digest text primary key, uname text not null, expires timestamptz not null)""")
         c.execute("""CREATE TABLE IF NOT EXISTS studio_owners(uname text primary key)""")
@@ -44,6 +66,8 @@ def digest(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 def issue(url,name):
+    from access import require_access
+    require_access(url,name)
     token=secrets.token_urlsafe(32)
     with db(url) as c:
         c.execute("DELETE FROM studio_sessions WHERE expires<=now()")
@@ -52,10 +76,13 @@ def issue(url,name):
     return token
 
 def restore(url,token):
-    if not token or not re.fullmatch("[a-zA-Z0-9_-]{43}",token):
+    if not isinstance(token,str) or not re.fullmatch("[a-zA-Z0-9_-]{43}",token):
         return None
     with db(url) as c:
-        row=c.execute("SELECT uname FROM studio_sessions WHERE digest=%s AND expires>now()",
+        row=c.execute("""SELECT s.uname FROM studio_sessions s
+            JOIN clipper_accounts a ON a.username=s.uname
+            JOIN tg_verified t ON t.username=s.uname
+            WHERE digest=%s AND expires>now() AND NOT a.blocked""",
                       (digest(token),)).fetchone()
         return row[0] if row else None
 
@@ -66,7 +93,9 @@ def revoke(url,token):
 
 def owner(url,name):
     with db(url) as c:
-        return bool(c.execute("SELECT 1 FROM studio_owners WHERE uname=%s",(name,)).fetchone())
+        return bool(c.execute("""SELECT 1 FROM studio_owners o
+            JOIN clipper_accounts a ON a.username=o.uname
+            JOIN tg_verified t ON t.username=o.uname WHERE o.uname=%s AND NOT a.blocked""",(name,)).fetchone())
 
 def gift(url,name,password,target,days,request_id):
     if days not in (1,7,30,90,365) or not owner(url,name):
@@ -74,6 +103,8 @@ def gift(url,name,password,target,days,request_id):
     login(url,name,password,False)
     target=target.strip().lower()
     with db(url) as c:
+        from access import check_access
+        check_access(c,name,admin=True)
         if not c.execute("SELECT 1 FROM studio_owners WHERE uname=%s FOR UPDATE",(name,)).fetchone():
             raise ValueError("Нет доступа.")
         if not c.execute("""INSERT INTO studio_gifts(id,owner_name,recipient,days)

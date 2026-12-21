@@ -1,0 +1,78 @@
+from pathlib import Path
+import pytest
+from yt_dlp.utils import DownloadError
+import source
+
+
+@pytest.mark.parametrize("url, expected", [
+    ("youtu.be/dQw4w9WgXcQ?si=123", "https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+    ("https://m.youtube.com/watch?v=dQw4w9WgXcQ&list=123", "https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+    ("https://www.youtube.com/shorts/dQw4w9WgXcQ", "https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+    ("https://youtube.com/live/dQw4w9WgXcQ?si=abc", "https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+    ("https://youtube-nocookie.com/embed/dQw4w9WgXcQ", "https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+    ("https://www.twitch.tv/videos/123456?t=1h", "https://www.twitch.tv/videos/123456"),
+    ("twitch.tv/channel/clip/HappyClip-123", "https://clips.twitch.tv/HappyClip-123"),
+    ("https://clips.twitch.tv/HappyClip-123", "https://clips.twitch.tv/HappyClip-123"),
+])
+def test_canonical(url, expected):
+    assert source.canonical(url) == expected
+
+
+@pytest.mark.parametrize("url", ["", "file:///etc/passwd", "https://youtube.com.evil.com/watch?v=dQw4w9WgXcQ", "https://youtube.com@127.0.0.1/watch?v=dQw4w9WgXcQ", "https://youtube.com:123/watch?v=dQw4w9WgXcQ", "https://youtube.com/watch?v=bad", "https://twitch.tv/channel", "https://youtube.com/playlist?list=1", "https://youtu.be/dQw4w9WgXcQ/other", "http://127.0.0.1", "https://youtube.com/watch?v=dQw4w9WgXcQ&v=abcdefghijk", "https://youtu.be/dQw4w9WgXcQ bad"])
+def test_reject(url):
+    with pytest.raises(ValueError):
+        source.canonical(url)
+
+
+def fake_downloader(monkeypatch, effect):
+    class Fake:
+        def __init__(self, opts):
+            self.opts = opts
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+        def extract_info(self, link, download):
+            return effect(self.opts)
+    monkeypatch.setattr(source, "YoutubeDL", Fake)
+    monkeypatch.setattr(source.shutil, "which", lambda name: "/bin/" + name)
+
+
+def test_download_options_and_output(monkeypatch, tmp_path):
+    def effect(opts):
+        assert opts["js_runtimes"]["node"]
+        assert opts["merge_output_format"] == "mp4"
+        assert opts["match_filter"]({"duration": 120}) is None
+        assert opts["match_filter"]({"duration": 3000})
+        assert opts["match_filter"]({"duration": 120, "is_live": True})
+        assert opts["match_filter"]({"duration": float("nan")})
+        assert opts["match_filter"]({})
+        (tmp_path / "record.mp4").write_bytes(b"video")
+        return {"id": "123"}
+    fake_downloader(monkeypatch, effect)
+    assert source.download("youtu.be/dQw4w9WgXcQ", tmp_path).name == "record.mp4"
+
+
+def test_skipped_download(monkeypatch, tmp_path):
+    fake_downloader(monkeypatch, lambda _: None)
+    with pytest.raises(ValueError, match="пропущена"):
+        source.download("youtu.be/dQw4w9WgXcQ", tmp_path)
+
+
+def test_size_guard(monkeypatch, tmp_path):
+    def effect(opts):
+        guard = opts["progress_hooks"][0]
+        guard({"filename": "video", "downloaded_bytes": source.MAX_BYTES // 2 + 1})
+        guard({"filename": "audio", "downloaded_bytes": source.MAX_BYTES // 2 + 1})
+    fake_downloader(monkeypatch, effect)
+    with pytest.raises(ValueError, match="240"):
+        source.download("youtu.be/dQw4w9WgXcQ", tmp_path)
+
+
+@pytest.mark.parametrize("error, message", [("HTTP 403 bot", "ограничила"), ("private video", "закрыта"), ("requested format", "формат")])
+def test_download_errors(monkeypatch, tmp_path, error, message):
+    def effect(opts):
+        raise DownloadError(error)
+    fake_downloader(monkeypatch, effect)
+    with pytest.raises(ValueError, match=message):
+        source.download("youtu.be/dQw4w9WgXcQ", tmp_path)

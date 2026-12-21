@@ -2,6 +2,7 @@ import secrets
 import requests
 import streamlit as st
 from accounts import db
+from access import require_access, check_access
 
 import hashlib
 from decimal import Decimal, InvalidOperation
@@ -46,19 +47,24 @@ def setup(url):
         uname text primary key, oid text unique not null, pid text unique, link text)""")
 
 def state(url,name):
+    require_access(url,name)
     with db(url) as c:
         return c.execute("""SELECT used,until_at>now(),until_at,
-        EXISTS(SELECT FROM studio_bonus WHERE uname=username)
+        EXISTS(SELECT FROM studio_bonus WHERE uname=username),extra_clips
         FROM clipper_accounts WHERE username=%s""",(name,)).fetchone()
 
 def finish(url,name):
     with db(url) as c:
+        # The same account lock is used by moderation and quota edits.
+        c.execute("SELECT username FROM clipper_accounts WHERE username=%s FOR UPDATE",(name,))
+        check_access(c,name)
         return c.execute("""UPDATE clipper_accounts SET used=CASE WHEN until_at>now()
-        THEN used ELSE used+1 END WHERE username=%s AND (until_at>now() OR used<2
-        OR (used<3 AND EXISTS(SELECT FROM studio_bonus WHERE uname=username)))
+        THEN used ELSE used+1 END WHERE username=%s AND (until_at>now()
+        OR used<2+extra_clips+CASE WHEN EXISTS(SELECT FROM studio_bonus WHERE uname=username) THEN 1 ELSE 0 END)
         RETURNING used""",(name,)).fetchone()
 
 def telegram(url,name,s):
+    require_access(url,name)
     if not all(s.get(k) for k in ("BOT_TOKEN","BOT_NAME","CHANNEL")):
         st.caption("Бонус станет доступен после подключения Telegram.")
         return
@@ -79,6 +85,7 @@ def telegram(url,name,s):
     st.rerun()
 
 def payment(url,name,s):
+    require_access(url,name)
     keys=("ROBOKASSA_LOGIN","ROBOKASSA_PASSWORD1","ROBOKASSA_PASSWORD2")
     if not all(s.get(k) for k in keys):
         st.caption("Владелец ещё не подключил Robokassa.")
@@ -119,6 +126,7 @@ def payment(url,name,s):
 
 def activate(url,name,oid,pid):
     with db(url) as c:
+        check_access(c,name)
         if not c.execute("DELETE FROM studio_orders WHERE uname=%s AND oid=%s AND pid=%s RETURNING oid",
                          (name,oid,pid)).fetchone():
             return False
@@ -129,6 +137,7 @@ def activate(url,name,oid,pid):
         return True
 
 def offers(url,name,bonus):
+    require_access(url,name)
     with st.container(border=True):
         st.subheader("Безлимит · 100 ₽ / месяц")
         st.caption("Без лимита по числу клипов. Продление вручную. До 35 минут на исходник.")

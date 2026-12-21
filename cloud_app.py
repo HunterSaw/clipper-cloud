@@ -1,272 +1,384 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import math
 import zipfile
+import io
 import xml.etree.ElementTree as ET
 import subprocess
+import secrets
+import logging
 import streamlit as st
 import psycopg
-from faster_whisper import WhisperModel
-from accounts import login, prepare, restore, issue, revoke, owner, gift
+from accounts import login, prepare, restore, issue, revoke, owner
 from streamlit_cookies_controller import CookieController
-import secrets
 from billing import setup, state, finish, offers
-from source import download, inspect_video
+from source import canonical, download, inspect_video
 from tgcheck import prepare_tg, verified, send, confirm
-from engine import render, levels, candidates, select
+from access import require_access
+from engine import render, levels, candidates, select, srt
+import jobs
+import admin
+import ui
 
-st.set_page_config(page_title="Clipper • Студия",page_icon="✂",layout="centered")
-st.markdown("""<style>
-header[data-testid="stHeader"],[data-testid="stToolbar"],[data-testid="stToolbarActions"],
-[data-testid="stMainMenu"],#MainMenu,.stDeployButton,[data-testid="stDecoration"]{display:none!important}
-.stApp{background:radial-gradient(ellipse at 85% 0%,#172f39,transparent 48%),#0b1017;color:#f3f7fc}
-.block-container{padding-top:1.4rem!important;max-width:960px;padding-bottom:4rem}
-.mast{display:flex;align-items:center;gap:10px;font:800 23px Arial;letter-spacing:-1px}
-.mast b{display:grid;place-items:center;background:#63f3cb;color:#0b171b;border-radius:10px;width:35px;height:35px;font-size:17px}
-.mast small{margin-left:auto;font:12px monospace;color:#a8c1cb;letter-spacing:1px}
-.poster{isolation:isolate;position:relative;overflow:hidden;border-radius:26px;padding:38px 34px;margin-top:22px;background:linear-gradient(115deg,#152331 36%,#194453 77%,#137c78);border:1px solid #ffffff19}
-.poster h1{font:800 clamp(32px,5vw,54px)/1.05 Arial!important;letter-spacing:-.05em;padding:0;color:white}
-.poster em{font-style:normal;color:#71f5d1}
-.poster p{color:#c2d6df;font-size:15px;margin:17px 0 0;max-width:52%}
-.film{position:absolute;right:10%;top:12%;width:16%;height:76%;transform:rotate(10deg);background:linear-gradient(145deg,#a3ffe4,#40cdb4);border-radius:20px;box-shadow:13px 9px 0 #0b414f,26px 18px 0 #ffffff25;display:grid;place-items:center;color:#103b43;font:bold 40px Arial}
-.film:after{content:"9 : 16";position:absolute;bottom:12px;font:700 12px monospace}
-[data-testid=stForm],[data-testid=stVerticalBlockBorderWrapper]>div:first-child:has(>div[data-testid=stVerticalBlock]){border-radius:20px}
-[data-testid=stForm]{background:#121c28;border:1px solid #29394b;padding:24px}
-[data-testid=stMetricValue]{color:#71f5d1;font-weight:750}
-[data-testid=stProgress] [role=progressbar]>div>div{background:#63f3cb}
-.stApp button[kind=primary],.stApp button[kind=primaryFormSubmit]{background:#63f3cb!important;color:#09251e!important;border:0;min-height:48px}
-.stApp button[kind=primary]:hover,.stApp button[kind=primaryFormSubmit]:hover{background:#a3ffe4!important}
-.stApp button{border-radius:12px}
-.stApp a:not([data-testid=stLinkButton] a){color:#71f5d1}
-[data-testid=stFormSubmitButton] button{width:100%}
-@media(max-width:620px){.poster{padding:24px 18px}.film{display:none}.poster p{max-width:100%}.mast small{font-size:10px}.block-container{padding-inline:16px}}
-</style>
-<div class="mast"><b>▶</b>Clipper<small style="color:#71f5d1;border:1px solid #39746c;padding:6px 10px;border-radius:24px">БЕТА-ВЕРСИЯ</small></div>
-<div class="poster"><div class="film">▶</div><h1>Из стрима —<br><em>в короткий клип</em></h1>
-<p>Найдём яркие моменты, сохраним весь кадр и добавим субтитры с подсветкой слов.</p></div>
-""",unsafe_allow_html=True)
+st.set_page_config(page_title="Clipper · Creator Workspace", page_icon="✂", layout="wide")
+ui.style()
+ui.brand()
+
 
 def offer_text(path):
     with zipfile.ZipFile(path) as doc:
-        root=ET.fromstring(doc.read("word/document.xml"))
-    lines=[]
-    counts=[0]*9
-    for p in root.findall(".//{*}p"):
-        line="".join(t.text or "" for t in p.findall(".//{*}t")).strip()
-        if not line:
-            continue
-        num=p.find("./{*}pPr/{*}numPr")
-        if num is not None:
-            level=int(next(iter(num.find("{*}ilvl").attrib.values())))
-            if next(iter(num.find("{*}numId").attrib.values()))=="1":
-                counts[level]+=1
-                counts[level+1:]=[0]*(8-level)
-                line=".".join(map(str,counts[:level+1]))+". "+line
-            else:
-                line="• "+line
-        lines.append(line)
-    return "\n\n".join(lines)
+        root = ET.fromstring(doc.read("word/document.xml"))
+    return "\n\n".join("".join(t.text or "" for t in p.findall(".//{*}t")).strip()
+                       for p in root.findall(".//{*}p") if any(t.text for t in p.findall(".//{*}t")))
 
-offer=Path(__file__).with_name("oferta.docx")
-if not offer.is_file():
-    st.error("В корне репозитория не хватает файла oferta.docx.")
-    st.stop()
-with st.expander("Публичная оферта · Читать и скачать",expanded=st.query_params.get("offer")=="1"):
-    with st.container(height=380):
-        st.text(offer_text(offer))
-    st.download_button("Скачать оферту (.docx)",offer.read_bytes(),"oferta.docx",
-                       "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+
+def legal():
+    with st.expander("Публичная оферта · читать и скачать", expanded=st.query_params.get("offer") == "1"):
+        offer = Path(__file__).with_name("oferta.docx")
+        if not offer.is_file():
+            st.warning("Файл оферты отсутствует. Оплата недоступна до его восстановления.")
+            return
+        with st.container(height=300):
+            st.text(offer_text(offer))
+        st.download_button("Скачать оферту", offer.read_bytes(), "oferta.docx",
+                           "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+
 
 @st.cache_resource
 def model():
-    return WhisperModel("tiny",device="cpu",compute_type="int8",cpu_threads=2)
+    from faster_whisper import WhisperModel
+    return WhisperModel("tiny", device="cpu", compute_type="int8", cpu_threads=2)
 
-def tg_form(url,current=None):
-    ss=st.session_state
-    if not all(st.secrets.get(k) for k in ("BOT_NAME","BOT_TOKEN")):
-        st.warning("Владелец ещё не подключил Telegram-бота.")
+
+def logout(url):
+    ss = st.session_state
+    revoke(url, ss.get("session_token"))
+    ss.clear()
+    ss.session_token = None
+    ss.write_cookie = True
+    st.rerun()
+
+
+def authorize(url, name, remember):
+    require_access(url, name)
+    ss = st.session_state
+    ss.user = name
+    ss.pop("pending_user", None)
+    ss.pop("pending_remember", None)
+    if remember:
+        ss.session_token = issue(url, name)
+        ss.write_cookie = True
+    st.rerun()
+
+
+def tg_form(url, current=None):
+    ss = st.session_state
+    if not all(st.secrets.get(k) for k in ("BOT_NAME", "BOT_TOKEN")):
+        st.error("Вход закрыт: администратор ещё не настроил Telegram-бота.")
         return
-    key="tg:"+("bind:"+current if current else "new")
-    token=ss.setdefault(key+":token",secrets.token_urlsafe(24))
-    st.caption("Один Telegram — один аккаунт. Сохраняем числовой ID Telegram, не номер телефона.")
-    st.link_button("1 · Открыть бота и нажать Start","https://t.me/"+st.secrets["BOT_NAME"].strip().lstrip("@")+"?start="+token)
-    st.caption("После Start вернись в эту вкладку. Бот пришлёт код только после шага 2.")
-    if st.button("2 · Получить код в Telegram",key=key+":send"):
-        ss[key]=send(url,token,st.secrets)
+    key = "tg:" + (current or "new")
+    token = ss.setdefault(key + ":token", secrets.token_urlsafe(24))
+    st.caption("Один Telegram — один аккаунт. Номер телефона не нужен.")
+    st.link_button("1. Открыть бота и нажать Start", "https://t.me/" +
+                   st.secrets["BOT_NAME"].strip().lstrip("@") + "?start=" + token,
+                   use_container_width=True)
+    st.caption("Вернитесь сюда после Start и запросите код. Бот работает только с этим сайтом.")
+    if st.button("2. Получить код в Telegram", key=key + ":send", use_container_width=True):
+        try:
+            ss[key] = send(url, token, st.secrets)
+        except ValueError as exc:
+            st.error(str(exc))
     if key not in ss:
         return
-    pending=ss[key]
-    st.info("Код отправлен в Telegram. Введи его в этой вкладке в течение 10 минут.")
-    with st.form("tg_confirm_"+key,clear_on_submit=True):
-        code=st.text_input("Код из Telegram",max_chars=6,autocomplete="one-time-code")
-        name=current or st.text_input("Логин",autocomplete="username")
-        pw=None if current else st.text_input("Пароль · минимум 10 символов",type="password",autocomplete="new-password")
-        remember=not current and st.checkbox("Запомнить вход на 30 дней",value=True)
-        if st.form_submit_button("Привязать Telegram" if current else "Завершить регистрацию",type="primary"):
-            ss.user=confirm(url,pending,code,name,pw)
-            del ss[key]
-            if remember:
-                ss.session_token=issue(url,ss.user)
-                ss.write_cookie=True
-            st.rerun()
+    st.info("Код отправлен. Он действует 10 минут; доступно 5 попыток.")
+    with st.form("tg_confirm_" + key, clear_on_submit=False):
+        code = st.text_input("Код из Telegram", max_chars=6, autocomplete="one-time-code")
+        name = current or st.text_input("Логин", autocomplete="username")
+        pw = None if current else st.text_input("Пароль · 10–128 символов", type="password", autocomplete="new-password")
+        remember = ss.get("pending_remember", False) if current else st.checkbox("Запомнить вход на 30 дней", value=True)
+        if st.form_submit_button("Подтвердить и открыть студию", type="primary", use_container_width=True):
+            try:
+                result = confirm(url, ss[key], code, name, pw)
+                del ss[key]
+                ss.pop(key + ":token", None)
+                authorize(url, result, remember)
+            except ValueError as exc:
+                st.error(str(exc))
+
+
+def auth_screen(url):
+    ui.hero()
+    left, right = st.columns([1.2, 1], gap="large")
+    with left:
+        st.markdown("### Один аккаунт. Вся ваша студия.")
+        st.caption("Доступ только с подтверждённым Telegram. Новые аккаунты получают 2 бесплатных клипа.")
+        ui.features()
+    with right:
+        with st.container(border=True):
+            if st.session_state.get("pending_user"):
+                st.subheader("Подтвердите Telegram")
+                st.caption("Пароль проверен. До привязки кабинет и все функции закрыты.")
+                tg_form(url, st.session_state.pending_user)
+                if st.button("Вернуться к входу"):
+                    st.session_state.pop("pending_user", None)
+                    st.rerun()
+            else:
+                mode = st.radio("Аккаунт", ["Войти", "Регистрация"], horizontal=True)
+                if mode == "Регистрация":
+                    tg_form(url)
+                else:
+                    with st.form("auth"):
+                        name = st.text_input("Логин", autocomplete="username")
+                        pw = st.text_input("Пароль", type="password", autocomplete="current-password")
+                        remember = st.checkbox("Запомнить вход на 30 дней", value=True)
+                        if st.form_submit_button("Войти в студию →", type="primary", use_container_width=True):
+                            try:
+                                name = login(url, name, pw, False)
+                                if verified(url, name):
+                                    authorize(url, name, remember)
+                                st.session_state.pending_user = name
+                                st.session_state.pending_remember = remember
+                                st.rerun()
+                            except ValueError as exc:
+                                st.error(str(exc))
+    legal()
+
+
+def process(url, name, source, mode, count, ratio, quality, captions, seconds, language):
+    require_access(url, name)
+    used, active, until, bonus, extra = state(url, name)
+    if not active and count > max(0, 2 + int(bonus) + extra - used):
+        raise ValueError("Лимит изменился. Выберите меньше клипов.")
+    job_id = secrets.token_hex(16)
+    label = source.name if mode == "Файл" else canonical(source)
+    jobs.begin(url, name, job_id, label, count)
+    results = []
+    meta = []
+    # Keep the last successful batch available even if this job fails.
+    try:
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            bar = st.progress(0, "Подготовка записи")
+            if mode == "Файл":
+                if source.size > 80 * 1024**2:
+                    raise ValueError("Файл больше 80 МБ. Сожмите запись.")
+                src = folder / ("input" + Path(source.name).suffix.lower())
+                src.write_bytes(source.getbuffer())
+            else:
+                src = download(source, folder, lambda p: bar.progress(int(10 * (p or 0)), "Скачиваем запись"))
+            t = inspect_video(src)
+            if not 30 <= t <= 2100:
+                raise ValueError("Выберите запись от 30 секунд до 35 минут.")
+            bar.progress(12, "Распознаём речь")
+            segs, _ = model().transcribe(str(src), word_timestamps=True, vad_filter=True,
+                                        language={"Авто": None, "Русский": "ru", "English": "en"}[language])
+            words = []
+            for seg in segs:
+                words.extend((w.start, w.end, w.word.strip()) for w in seg.words or [] if w.word.strip())
+                bar.progress(min(74, 12 + int(62 * seg.end / t)), "Распознаём речь")
+            require_access(url, name)
+            bar.progress(76, "Ищем яркие моменты")
+            clips = select(candidates(words, t, levels(src), seconds), count, "", lambda _: None)
+            if not clips:
+                raise ValueError("Не нашли речь. Попробуйте другую запись.")
+            for i, clip in enumerate(clips, 1):
+                require_access(url, name)
+                bar.progress(80 + int(19 * (i - 1) / len(clips)), f"Собираем клип {i} из {len(clips)}")
+                out = folder / f"short_{i}.mp4"
+                try:
+                    render(src, out, words, *clip, compact=quality == "720p", ratio=ratio, captions=captions)
+                    data = out.read_bytes()
+                except (OSError, subprocess.SubprocessError):
+                    logging.warning("Rendering failed for job %s clip %s", job_id, i)
+                    continue
+                if not data or not finish(url, name):
+                    break
+                results.append({"data": data, "start": clip[0], "end": clip[1], "srt": srt(words, *clip),
+                                "ratio": ratio, "quality": quality})
+                meta.append({"start": clip[0], "end": clip[1], "ratio": ratio, "quality": quality})
+                st.session_state.batch = (count, results)
+            if not results:
+                raise ValueError("Нет готовых клипов. Проверьте запись и остаток лимита.")
+            bar.progress(100, "Клипы готовы")
+        jobs.complete(url, name, job_id, meta, "completed" if len(results) == count else "partial")
+    except Exception:
+        try:
+            jobs.complete(url, name, job_id, meta, "partial" if meta else "failed")
+        except (ValueError, psycopg.Error):
+            pass
+        raise
+    st.session_state.flash = f"Готово {len(results)} из {count}. Списаны только готовые клипы."
+    st.rerun()
+
+
+def results_view():
+    requested, ready = st.session_state.get("batch", (0, []))
+    if not ready:
+        return
+    st.markdown(f"### Ваши клипы · {len(ready)} из {requested}")
+    st.caption("Видео хранятся в текущей сессии. Скачайте их перед выходом или обновлением страницы.")
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_STORED) as z:
+        for i, clip in enumerate(ready, 1):
+            z.writestr(f"clipper_{i:02}.mp4", clip["data"])
+            z.writestr(f"clipper_{i:02}.srt", clip["srt"])
+    st.download_button("Скачать всё ZIP · видео + субтитры", archive.getvalue(), "clipper_batch.zip", "application/zip", key="batch_zip")
+    for i, clip in enumerate(ready, 1):
+        with st.container(border=True):
+            video, info = st.columns([1, 2])
+            video.video(clip["data"])
+            info.subheader(f"Клип {i:02}")
+            a, b = clip["start"], clip["end"]
+            info.write(f"{b - a:.0f} сек · {clip['ratio']} · {clip['quality']} · MP4")
+            info.caption(f"В оригинале: {int(a)//60}:{int(a)%60:02} — {int(b)//60}:{int(b)%60:02}")
+            info.download_button("Скачать MP4", clip["data"], f"clipper_{i:02}.mp4", "video/mp4", type="primary", key=f"mp4_{i}")
+            info.download_button("Субтитры SRT", clip["srt"], f"clipper_{i:02}.srt", "text/plain", key=f"srt_{i}")
+
+
+def editor(url, name, used, active, bonus, extra):
+    st.markdown("### Новый клип")
+    st.caption("01 Источник → 02 Настройки → 03 Готовые моменты")
+    remaining = max(0, 2 + int(bonus) + extra - used)
+    if not active and not remaining:
+        st.info("Бесплатные клипы закончились. Откройте раздел «Тариф и профиль».")
+        results_view()
+        return
+    with st.container(border=True):
+        mode = st.radio("Источник", ["Файл", "Ссылка"], horizontal=True)
+        if mode == "Файл":
+            source = st.file_uploader("Перетащите видео · до 80 МБ", type=["mp4", "mov", "mkv", "webm", "ts", "m4v", "avi"])
+        else:
+            source = st.text_input("YouTube / Twitch", placeholder="youtu.be/… или twitch.tv/videos/…").strip()
+            if source:
+                try:
+                    st.caption("Источник: " + canonical(source))
+                except ValueError as exc:
+                    st.warning(str(exc))
+        st.caption("Готовая запись со звуком · 30 секунд – 35 минут · ссылки до 240 МБ")
+        a, b, c = st.columns(3)
+        count = a.selectbox("Клипов за запуск", list(range(1, min(6, remaining if not active else 6) + 1)))
+        ratio = b.selectbox("Формат кадра", ["9:16", "1:1", "16:9"])
+        quality = c.selectbox("Качество", ["720p", "1080p"])
+        with st.expander("Дополнительные настройки"):
+            seconds = st.select_slider("Желаемая длина клипа", [30, 45, 60], value=45)
+            language = st.selectbox("Язык речи", ["Авто", "Русский", "English"])
+            captions = st.checkbox("Встроить субтитры с подсветкой слов", value=True)
+            st.caption("Оригинальный кадр сохраняется целиком на размытом фоне. SRT доступны даже без встроенных субтитров.")
+        consent = st.checkbox("У меня есть права на обработку этой записи")
+        if st.button("Создать клипы →", type="primary", disabled=not source or not consent, use_container_width=True):
+            process(url, name, source, mode, count, ratio, quality, captions, seconds, language)
+    results_view()
+
+
+def profile(url, name, active, until, bonus):
+    require_access(url, name)
+    st.markdown("### Тариф и профиль")
+    st.success(f"Telegram подтверждён · аккаунт {name}")
+    if active:
+        st.info(f"PRO действует до {until:%d.%m.%Y %H:%M %Z}. До 6 клипов за запуск.")
+    legal()
+    if Path(__file__).with_name("oferta.docx").is_file():
+        offers(url, name, bonus)
+    st.caption("Оплата разовая, автоматического списания нет. Безлимит относится к количеству клипов, не к длительности исходника.")
+    st.subheader("Безопасность")
+    if st.button("Завершить сохранённые сессии на всех устройствах"):
+        with __import__("accounts").db(url) as c:
+            c.execute("DELETE FROM studio_sessions WHERE uname=%s", (name,))
+        logout(url)
+
 
 def studio():
+    ss = st.session_state
     try:
-        url=st.secrets["DATABASE_URL"]
-    except (FileNotFoundError,KeyError):
-        st.warning("Для запуска студии владелец должен добавить DATABASE_URL в Secrets.")
+        url = st.secrets["DATABASE_URL"]
+    except (FileNotFoundError, KeyError):
+        ui.hero()
+        st.error("Доступ закрыт. Для запуска администратор должен добавить DATABASE_URL, BOT_NAME и BOT_TOKEN в Secrets.")
+        legal()
         return
-    ss=st.session_state
-    if not ss.get("tg_prepared"):
+    if not ss.get("prepared"):
         prepare(url)
         setup(url)
         prepare_tg(url)
-        ss.tg_prepared=True
-    cookie="__Host-clipper_login"
+        jobs.prepare_jobs(url)
+        admin.prepare_admin(url)
+        ss.prepared = True
+    cookie = "__Host-clipper_login"
     if "session_token" not in ss:
-        ss.session_token=st.context.cookies.get(cookie)
-    if ss.pop("write_cookie",False):
-        CookieController().set(cookie,ss.session_token or "deleted",
-            max_age=2592000 if ss.session_token else 0,secure=True,same_site="lax")
+        ss.session_token = st.context.cookies.get(cookie)
+    if ss.pop("write_cookie", False):
+        CookieController().set(cookie, ss.session_token or "", path="/",
+                               max_age=2592000 if ss.session_token else 0, secure=True, same_site="lax")
     if ss.session_token:
-        saved=restore(url,ss.session_token)
+        saved = restore(url, ss.session_token)
         if saved:
-            ss.user=saved
+            ss.user = saved
         else:
-            ss.clear()
-            ss.session_token=None
-    if "user" not in st.session_state:
-        st.subheader("Два первых клипа бесплатно")
-        st.caption("+1 клип за Telegram · Безлимит за 100 ₽ в месяц.")
-        mode=st.radio("Аккаунт",["Войти","Создать аккаунт"],horizontal=True)
-        if mode=="Создать аккаунт":
-            tg_form(url)
-            return
-        with st.form("auth",clear_on_submit=True):
-            name=st.text_input("Логин",help="Латиница, цифры и _",autocomplete="username")
-            pw=st.text_input("Пароль · минимум 10 символов",type="password",autocomplete="current-password" if mode=="Войти" else "new-password")
-            remember=st.checkbox("Запомнить вход на 30 дней на этом устройстве",value=True)
-            if st.form_submit_button(mode,type="primary"):
-                st.session_state.user=login(url,name,pw,False)
-                if remember:
-                    ss.session_token=issue(url,ss.user)
-                    ss.write_cookie=True
-                st.rerun()
+            ss.pop("user", None)
+            ss.pop("batch", None)
+            ss.session_token = None
+            ss.write_cookie = True
+            st.rerun()
+    if not ss.get("user"):
+        auth_screen(url)
         return
-    name=st.session_state.user
-    used,active,until,bonus=state(url,name)
-    limit=2+int(bonus)
-    left,right=st.columns([4,1])
-    remaining=max(0,limit-used)
-    left.metric("Осталось нарезок", "∞ Безлимит" if active else f"{remaining} из {limit}")
-    if active:
-        left.caption(f"{name} · PRO до {until:%d.%m.%Y %H:%M %Z} · до 6 за раз")
+    name = ss.user
+    require_access(url, name)
+    used, active, until, bonus, extra = state(url, name)
+    is_admin = owner(url, name)
+    with st.sidebar:
+        st.markdown("## ✂ clipper")
+        st.caption("CREATOR WORKSPACE")
+        sections = ["Студия", "История", "Тариф и профиль"] + (["Админ-панель"] if is_admin else [])
+        page = st.radio("Навигация", sections, label_visibility="collapsed")
+        st.divider()
+        st.write(name)
+        st.caption("● Telegram подтверждён")
+        st.caption("PRO" if active else "STARTER")
+        if st.button("Выйти", use_container_width=True):
+            logout(url)
+        st.divider()
+        st.link_button("Поддержка", "https://t.me/clippersupport", use_container_width=True)
+    if ss.get("flash"):
+        st.success(ss.pop("flash"))
+    if page == "Админ-панель":
+        admin.panel(url, name)
+        return
+    ui.welcome(name)
+    if page == "Студия":
+        remaining = max(0, 2 + int(bonus) + extra - used)
+        a, b, c = st.columns(3)
+        a.metric("Доступно клипов", "Безлимит" if active else remaining)
+        b.metric("Тариф", "PRO" if active else "STARTER")
+        c.metric("Telegram", "Подтверждён")
+        st.write("")
+        editor(url, name, used, active, bonus, extra)
+    elif page == "История":
+        rows = jobs.history(url, name)
+        st.markdown("### История заданий")
+        st.caption("Сохраняем метаданные, а не видео. Готовые файлы доступны в студии до завершения сессии. Последние 100 заданий.")
+        if not rows:
+            st.info("Здесь появятся ваши первые задания.")
+        else:
+            admin.show_table([{k: v for k, v in r.items() if k not in ("uname", "clips")} for r in rows], "history")
     else:
-        left.progress(remaining/limit)
-        left.caption(f"{name} · 2 стартовые нарезки · "+("бонус Telegram получен" if bonus else "+1 за Telegram"))
-    if right.button("Выйти"):
-        revoke(url,ss.session_token)
-        st.session_state.clear()
-        ss.session_token=None
-        ss.write_cookie=True
-        st.rerun()
-    if not verified(url,name):
-        st.subheader("Привяжи Telegram к аккаунту")
-        tg_form(url,name)
-        return
-    if owner(url,name):
-        with st.expander("Администратор · Подарить PRO"):
-            if ss.get("gift_message"):
-                st.success(ss.pop("gift_message"))
-            nonce=ss.setdefault("gift_nonce",secrets.token_hex(16))
-            with st.form("gift_"+nonce,clear_on_submit=True):
-                target=st.text_input("Логин получателя")
-                days=st.selectbox("Срок в днях",[1,7,30,90,365],index=2)
-                confirm=st.text_input("Твой пароль администратора",type="password")
-                if st.form_submit_button("Выдать PRO бесплатно"):
-                    end=gift(url,name,confirm,target,days,nonce)
-                    ss.gift_message=f"{target.strip().lower()} · PRO до {end:%d.%m.%Y %H:%M %Z}"
-                    del ss.gift_nonce
-                    st.rerun()
-    if not active:
-        st.markdown("[Открыть публичную оферту перед оплатой](https://clipper-streams.streamlit.app/?offer=1)")
-        offers(url,name,bonus)
-    if active or used<limit:
-        with st.container(border=True):
-            mode=st.radio("Источник",["Файл","Ссылка"],horizontal=True)
-            if mode=="Файл":
-                source=st.file_uploader("Видео до 80 МБ",type=["mp4","mov","mkv","webm","ts","m4v","avi"])
-            else:
-                source=st.text_input("YouTube или запись Twitch",placeholder="https://www.youtube.com/watch?v=…").strip()
-            st.caption("От 30 секунд до 35 минут · Только записи, на которые у тебя есть права")
-            count=st.selectbox("Сколько клипов сделать?",list(range(1,1+(6 if active else limit-used))))
-            if not active:
-                st.caption(f"Если готовы все выбранные клипы, останется: {remaining-count} из {limit}.")
-            st.caption("Моменты не пересекаются. Если их меньше, получишь только найденные."+
-                       (" PRO: до 6 за раз." if active else " Один готовый клип = одна нарезка."))
-            if st.button("Начать нарезку →",type="primary",disabled=not source,use_container_width=True):
-                with TemporaryDirectory() as tmp:
-                    folder=Path(tmp)
-                    bar=st.progress(5,"Подготовка записи")
-                    if mode=="Файл":
-                        src=folder/("input"+Path(source.name).suffix.lower())
-                        src.write_bytes(source.getbuffer())
-                    else:
-                        src=download(source,folder)
-                    t=inspect_video(src)
-                    if not 30<=t<=2100:
-                        raise ValueError("Выбери запись от 30 секунд до 35 минут.")
-                    bar.progress(12,"Распознаём речь")
-                    segs,_=model().transcribe(str(src),word_timestamps=True,vad_filter=True)
-                    words=[]
-                    for seg in segs:
-                        words.extend((w.start,w.end,w.word.strip()) for w in seg.words or [] if w.word.strip())
-                        bar.progress(min(74,12+int(62*seg.end/t)),"Распознаём речь")
-                    bar.progress(76,"Ищем выразительный фрагмент")
-                    clips=select(candidates(words,t,levels(src)),count,"",lambda _:None)
-                    if not clips:
-                        raise ValueError("Не нашли речь. Попробуй другую запись.")
-                    results=[]
-                    for i,clip in enumerate(clips,1):
-                        bar.progress(80+int(19*(i-1)/len(clips)),f"Монтаж клипа {i} из {len(clips)}")
-                        out=folder/f"short_{i}.mp4"
-                        try:
-                            render(src,out,words,*clip,compact=True)
-                            data=out.read_bytes()
-                        except (OSError,subprocess.CalledProcessError):
-                            continue
-                        if not data:
-                            continue
-                        if not finish(url,name):
-                            break
-                        results.append((data,clip))
-                        st.session_state.batch=(count,results)
-                    if not results:
-                        raise ValueError("Нет готовых клипов. Проверь видео и остаток нарезок.")
-                st.rerun()
-    requested,ready=st.session_state.get("batch",(0,[]))
-    if ready:
-        st.subheader(f"Готово: {len(ready)} из {requested}")
-        if len(ready)<requested:
-            st.caption("Не все фрагменты удалось найти или собрать. Учтены только готовые клипы.")
-    for i,(data,(a,b)) in enumerate(ready,1):
-        with st.container(border=True):
-            video,info=st.columns([2,3])
-            video.video(data)
-            info.subheader(f"Клип №{i}")
-            info.write(f"{b-a:.0f} секунд · 9:16 · MP4")
-            info.caption(f"В оригинале: {int(a)//60}:{int(a)%60:02} — {int(b)//60}:{int(b)%60:02}")
-            info.download_button("Скачать MP4",data,f"clipper_{i:02}.mp4","video/mp4",type="primary",key=f"download_{i}")
-            info.caption("Скачай до выхода из аккаунта или обновления страницы.")
+        profile(url, name, active, until, bonus)
+
+
 try:
     studio()
-except ValueError as e:
-    st.error(str(e))
+except ValueError as exc:
+    st.error(str(exc))
+    if st.session_state.get("user"):
+        if st.button("Вернуться к входу"):
+            logout(st.secrets["DATABASE_URL"])
 except psycopg.Error:
-    st.error("Нет связи с базой аккаунтов. Проверь DATABASE_URL и доступность базы.")
-except Exception:
-    st.error("Обработка остановилась. Проверь формат и наличие звука или попробуй более короткий MP4.")
+    st.error("Нет связи с базой аккаунтов. Проверьте DATABASE_URL и доступность базы.")
+except Exception as exc:
+    error_id = secrets.token_hex(4)
+    # Do not log credentials, user inputs, download URLs or database DSNs.
+    import traceback
+    frames=[(Path(f.filename).name,f.lineno,f.name) for f in traceback.extract_tb(exc.__traceback__)]
+    logging.error("Unexpected application failure; reference=%s type=%s frames=%s", error_id,type(exc).__name__,frames)
+    st.error(f"Обработка остановилась. Попробуйте короткий MP4 со звуком. Код для поддержки: {error_id}.")
 
-st.divider()
-st.markdown("Поддержка в Telegram · [@clippersupport](https://t.me/clippersupport)")
-st.caption("Это бета-версия Clipper. Если заметишь ошибку или захочешь предложить улучшение, напиши нам.")
+st.markdown('<div class="footer"><span>clipper · Creator Workspace</span><span>Создано для ваших лучших моментов.</span></div>', unsafe_allow_html=True)

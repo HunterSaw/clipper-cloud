@@ -15,6 +15,9 @@ def prepare_tg(url):
             uid bigint unique not null, linked_at timestamptz default now())""")
         c.execute("""CREATE TABLE IF NOT EXISTS tg_requests(
             uid bigint not null, sent timestamptz default now())""")
+        c.execute("""CREATE TABLE IF NOT EXISTS tg_starts(
+            token_hash text PRIMARY KEY, uid bigint NOT NULL, sent timestamptz NOT NULL)""")
+        c.execute("CREATE TABLE IF NOT EXISTS tg_poll_state(id integer PRIMARY KEY, next_offset bigint NOT NULL)")
 
 def verified(url,name):
     with db(url) as c:
@@ -27,20 +30,41 @@ def call(settings,method,**params):
         if r.status_code==409:
             raise ValueError("Этот бот занят другим приложением или webhook. Обратись в поддержку.")
         r.raise_for_status()
-        return r.json()["result"]
+        data=r.json()
+        if not data.get("ok"):
+            raise ValueError("Telegram отклонил запрос. Проверьте настройки и права бота.")
+        return data["result"]
     except requests.RequestException:
         raise ValueError("Telegram недоступен. Проверь настройки бота или повтори позже.") from None
 
 def send(url,token,settings):
-    updates=call(settings,"getUpdates",offset=-100,limit=100,timeout=0,allowed_updates=["message"])
-    for update in reversed(updates):
-        m=update.get("message",{})
-        if (m.get("text")=="/start "+token and m["chat"]["type"]=="private"
-                and m["chat"]["id"]==m["from"]["id"] and m["date"]>=time.time()-600):
-            uid=m["from"]["id"]
-            break
-    else:
+    from accounts import digest
+    # One collector for all browser sessions. Persist /start before acknowledging
+    # an offset so concurrent users cannot consume each other's binding requests.
+    with db(url) as c:
+        c.execute("SELECT pg_advisory_xact_lock(748392109)")
+        c.execute("INSERT INTO tg_poll_state VALUES (1,0) ON CONFLICT DO NOTHING")
+        offset=c.execute("SELECT next_offset FROM tg_poll_state WHERE id=1").fetchone()[0]
+        for _ in range(5):
+            updates=call(settings,"getUpdates",offset=offset,limit=100,timeout=0,allowed_updates=["message"])
+            for update in updates:
+                offset=max(offset,update["update_id"]+1)
+                m=update.get("message",{})
+                text=m.get("text","")
+                if (re.fullmatch(r"/start [A-Za-z0-9_-]{32}",text)
+                        and m.get("chat",{}).get("type")=="private"
+                        and m["chat"]["id"]==m.get("from",{}).get("id")
+                        and m.get("date",0)>=time.time()-600):
+                    c.execute("""INSERT INTO tg_starts VALUES (%s,%s,to_timestamp(%s))
+                        ON CONFLICT(token_hash) DO NOTHING""",(digest(text[7:]),m["from"]["id"],m["date"]))
+            if len(updates)<100:
+                break
+        c.execute("UPDATE tg_poll_state SET next_offset=%s WHERE id=1",(offset,))
+        c.execute("DELETE FROM tg_starts WHERE sent<now()-interval '10 minutes'")
+        row=c.execute("SELECT uid FROM tg_starts WHERE token_hash=%s",(digest(token),)).fetchone()
+    if not row:
         raise ValueError("Нажми Start в боте по ссылке из этой вкладки и вернись сюда за кодом.")
+    uid=row[0]
     with db(url) as c:
         c.execute("SELECT pg_advisory_xact_lock(%s::bigint)",(uid,))
         c.execute("DELETE FROM tg_requests WHERE sent<now()-interval '1 hour'")
@@ -50,7 +74,9 @@ def send(url,token,settings):
             raise ValueError("Повторная отправка через минуту. Максимум 5 кодов за час.")
         c.execute("INSERT INTO tg_requests(uid) VALUES (%s)",(uid,))
     code=f"{secrets.randbelow(1000000):06d}"
-    call(settings,"sendMessage",chat_id=uid,text=f"Код Clipper: {code}. Действует 10 минут. Вводи только на clipper-streams.streamlit.app. Никому не пересылай.")
+    from urllib.parse import urlsplit
+    host=urlsplit(settings.get("APP_URL","https://clipper-streams.streamlit.app")).hostname or "сайте Clipper"
+    call(settings,"sendMessage",chat_id=uid,text=f"Код Clipper: {code}. Действует 10 минут. Вводи только на {host}. Никому не пересылай.")
     return dict(uid=uid,hashed=ph.hash(code),expires=time.time()+600,left=5)
 
 def confirm(url,state,code,name,password=None):
@@ -66,6 +92,8 @@ def confirm(url,state,code,name,password=None):
         raise ValueError("Логин: 3–32 латинские буквы, цифры или _. Пароль: 10–128 символов.")
     uid=state["uid"]
     with db(url) as c:
+        if c.execute("SELECT 1 FROM clipper_accounts WHERE username=%s AND blocked",(name,)).fetchone():
+            raise ValueError("Аккаунт заблокирован. Обратитесь в поддержку.")
         if c.execute("SELECT 1 FROM studio_bonus WHERE (tg=%s AND uname<>%s) OR (uname=%s AND tg<>%s)",
                      (uid,name,name,uid)).fetchone():
             raise ValueError("Используй тот же аккаунт и Telegram, с которыми получал бонус.")

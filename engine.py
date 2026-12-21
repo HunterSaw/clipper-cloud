@@ -22,7 +22,7 @@ def levels(src):
     return values
 
 
-def candidates(words, duration, loud):
+def candidates(words, duration, loud, target_seconds=45):
     starts = [w[0] for w in words]
     result = []
     for t in sorted(set([*range(0, int(duration-30)+1, 15), max(0, duration-45)])):
@@ -30,10 +30,10 @@ def candidates(words, duration, loud):
         if i == len(words):
             continue
         a = min(max(0, starts[i]-.2), duration-30)
-        j = bisect_left(starts, a+59.5)
+        j = bisect_left(starts, a+min(59.5,target_seconds+5))
         ends = [min(duration, e+.25) for _, e, s in words[i:j]
                 if 30.1 <= e-a <= 59.5 and s.endswith((".", "!", "?", "…"))]
-        b = min(ends, key=lambda x: abs(x-a-45)) if ends else min(duration, a+45)
+        b = min(ends, key=lambda x: abs(x-a-target_seconds)) if ends else min(duration, a+target_seconds)
         line = " ".join(w[2] for w in words[i:bisect_left(starts, b)])
         if not line:
             continue
@@ -118,21 +118,41 @@ def subtitles(words, a, b):
     return "".join(events)
 
 
-def render(src, dest, words, a, b, compact=False):
+def srt(words, a, b):
+    def clock(t):
+        ms=round(max(0,t)*1000)
+        return f"{ms//3600000:02}:{ms//60000%60:02}:{ms//1000%60:02},{ms%1000:03}"
+    lines=[]
+    for s,e,text in words:
+        if e<=a or s>=b or e<=s:
+            continue
+        clean=text.replace("\n"," ").replace("\r"," ").strip()
+        lines.append(f"{len(lines)+1}\n{clock(max(a,s)-a)} --> {clock(min(b,e)-a)}\n{clean}\n")
+    return "\n".join(lines)
+
+
+def render(src, dest, words, a, b, compact=False, ratio="9:16", captions=True):
+    if ratio not in ("9:16","1:1","16:9"):
+        raise ValueError("Неподдерживаемый формат кадра.")
+    width,height={"9:16":(1080,1920),"1:1":(1080,1080),"16:9":(1920,1080)}[ratio]
+    if compact:
+        width,height=width*2//3,height*2//3
     dest = Path(dest).resolve()
-    (dest.parent/"words.ass").write_text(subtitles(words, a, b), encoding="utf-8-sig")
+    ass=subtitles(words,a,b).replace("PlayResX: 1080",f"PlayResX: {width}").replace("PlayResY: 1920",f"PlayResY: {height}")
+    ass=ass.replace("Arial,84",f"Arial,{round(width*.06)}").replace("65,65,320,1",f"{width//20},{width//20},{height//7},1")
+    (dest.parent/"words.ass").write_text(ass, encoding="utf-8-sig")
     inp = ffmpeg.input(str(Path(src).resolve()), ss=a, t=b-a)
     layers = inp["v:0"].filter_multi_output("split")
-    bg = (layers[0].filter("scale", 270, 480, force_original_aspect_ratio="increase")
-          .filter("crop", 270, 480).filter("gblur", sigma=14)
-          .filter("eq", brightness=-0.18).filter("scale", 1080, 1920).filter("setsar", 1))
-    fg = (layers[1].filter("scale", 1080, 1920, force_original_aspect_ratio="decrease",
+    bg = (layers[0].filter("scale", width//4, height//4, force_original_aspect_ratio="increase")
+          .filter("crop", width//4, height//4).filter("gblur", sigma=14)
+          .filter("eq", brightness=-0.18).filter("scale", width, height).filter("setsar", 1))
+    fg = (layers[1].filter("scale", width, height, force_original_aspect_ratio="decrease",
                            force_divisible_by=2).filter("setsar", 1))
-    video = ffmpeg.overlay(bg, fg, x="(W-w)/2", y="(H-h)/2").filter("ass", "words.ass")
-    if compact:
-        video = video.filter("scale", 720, 1280)
+    video = ffmpeg.overlay(bg, fg, x="(W-w)/2", y="(H-h)/2")
+    if captions:
+        video=video.filter("ass", "words.ass")
     out = ffmpeg.output(video, inp["a:0"], dest.name, vcodec="libx264", preset="veryfast",
                         crf=20, pix_fmt="yuv420p", acodec="aac", movflags="+faststart", t=b-a)
     subprocess.run(ffmpeg.compile(out.global_args("-filter_complex_threads", "1"),
                                   overwrite_output=True) + ["-loglevel", "error"],
-                   cwd=dest.parent, check=True)
+                   cwd=dest.parent, check=True, timeout=600)
