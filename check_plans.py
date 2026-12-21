@@ -22,3 +22,27 @@ with db(url) as c:
     c.execute("update clipper_accounts set until_at=now()-interval '1 day'")
 assert not b.finish(url,u)
 print("Quota, bonus, activation, replay and expiry: OK")
+from accounts import prepare, issue, restore, revoke, gift
+prepare(url)
+pw="temporary1234"
+admin=login(url,"Owner1",pw,True)
+try:
+    login(url," OWNER1 ",pw,True)
+    raise AssertionError("Duplicate login")
+except ValueError:
+    pass
+token=issue(url,u)
+assert restore(url,token)==u
+revoke(url,token)
+assert not restore(url,token)
+with db(url) as c:
+    c.execute("INSERT INTO studio_owners VALUES (%s)",(admin,))
+for actor,password in [(u,pw),(admin,"incorrect_password")]:
+    try:
+        gift(url,actor,password,u,7,"forbidden")
+        raise AssertionError("Unauthorized")
+    except ValueError:
+        pass
+end=gift(url,admin,pw,u,7,"one")
+assert (gift(url,admin,pw,u,30,"two")-end).days==30
+print("Login, revoke, permissions, gift extension: OK")

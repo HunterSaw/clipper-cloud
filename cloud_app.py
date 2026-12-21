@@ -5,7 +5,9 @@ import subprocess
 import streamlit as st
 import psycopg
 from faster_whisper import WhisperModel
-from accounts import login
+from accounts import login, prepare, restore, issue, revoke, owner, gift
+from streamlit_cookies_controller import CookieController
+import secrets
 from billing import setup, state, finish, offers
 from source import download
 from engine import render, levels, candidates, select
@@ -40,15 +42,36 @@ def studio():
     except (FileNotFoundError,KeyError):
         st.warning("Для запуска студии владелец должен добавить DATABASE_URL в Secrets.")
         return
+    ss=st.session_state
+    if not ss.get("prepared"):
+        prepare(url)
+        ss.prepared=True
+    cookie="__Host-clipper_login"
+    if "session_token" not in ss:
+        ss.session_token=st.context.cookies.get(cookie)
+    if ss.pop("write_cookie",False):
+        CookieController().set(cookie,ss.session_token or "deleted",
+            max_age=2592000 if ss.session_token else 0,secure=True,same_site="lax")
+    if ss.session_token:
+        saved=restore(url,ss.session_token)
+        if saved:
+            ss.user=saved
+        else:
+            ss.clear()
+            ss.session_token=None
     if "user" not in st.session_state:
         st.subheader("Два первых клипа бесплатно")
         st.caption("+1 клип за Telegram · Безлимит за 100 ₽ в месяц.")
-        mode=st.radio("Аккаунт",["Создать аккаунт","Войти"],horizontal=True)
+        mode=st.radio("Аккаунт",["Войти","Создать аккаунт"],horizontal=True)
         with st.form("auth",clear_on_submit=True):
-            name=st.text_input("Логин",help="Латиница, цифры и _")
-            pw=st.text_input("Пароль · минимум 10 символов",type="password")
+            name=st.text_input("Логин",help="Латиница, цифры и _",autocomplete="username")
+            pw=st.text_input("Пароль · минимум 10 символов",type="password",autocomplete="current-password" if mode=="Войти" else "new-password")
+            remember=st.checkbox("Запомнить вход на 30 дней на этом устройстве",value=True)
             if st.form_submit_button(mode,type="primary"):
                 st.session_state.user=login(url,name,pw,mode=="Создать аккаунт")
+                if remember:
+                    ss.session_token=issue(url,ss.user)
+                    ss.write_cookie=True
                 st.rerun()
         return
     name=st.session_state.user
@@ -58,8 +81,25 @@ def studio():
     left,right=st.columns([4,1])
     left.write(name+" · "+("Безлимит до "+until.strftime("%d.%m.%Y %H:%M %Z") if active else f"Бесплатно осталось: {max(0,limit-used)} из {limit}"))
     if right.button("Выйти"):
+        revoke(url,ss.session_token)
         st.session_state.clear()
+        ss.session_token=None
+        ss.write_cookie=True
         st.rerun()
+    if owner(url,name):
+        with st.expander("Администратор · Подарить PRO"):
+            if ss.get("gift_message"):
+                st.success(ss.pop("gift_message"))
+            nonce=ss.setdefault("gift_nonce",secrets.token_hex(16))
+            with st.form("gift_"+nonce,clear_on_submit=True):
+                target=st.text_input("Логин получателя")
+                days=st.selectbox("Срок в днях",[1,7,30,90,365],index=2)
+                confirm=st.text_input("Твой пароль администратора",type="password")
+                if st.form_submit_button("Выдать PRO бесплатно"):
+                    end=gift(url,name,confirm,target,days,nonce)
+                    ss.gift_message=f"{target.strip().lower()} · PRO до {end:%d.%m.%Y %H:%M %Z}"
+                    del ss.gift_nonce
+                    st.rerun()
     if not active:
         offers(url,name,bonus)
     if active or used<limit:
