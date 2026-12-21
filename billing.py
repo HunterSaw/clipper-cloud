@@ -62,30 +62,21 @@ def telegram(url,name,s):
     if not all(s.get(k) for k in ("BOT_TOKEN","BOT_NAME","CHANNEL")):
         st.caption("Бонус станет доступен после подключения Telegram.")
         return
-    token=st.session_state.setdefault("challenge",secrets.token_hex(16))
-    st.link_button("1 · Подписаться на канал","https://t.me/"+s["CHANNEL"].strip("@"))
-    st.link_button("2 · Открыть бота и нажать Start","https://t.me/"+s["BOT_NAME"].strip("@")+"?start="+token)
-    if not st.button("3 · Проверить подписку"):
+    from tgcheck import verified, call
+    st.link_button("Подписаться на канал","https://t.me/"+s["CHANNEL"].strip("@"))
+    if not st.button("Проверить подписку"):
         return
-    def call(method,**params):
-        r=requests.post("https://api.telegram.org/bot"+s["BOT_TOKEN"]+"/"+method,json=params,timeout=12)
-        r.raise_for_status()
-        return r.json()["result"]
-    updates=call("getUpdates",offset=-100,limit=100,timeout=0)
-    for update in reversed(updates):
-        m=update.get("message",{})
-        if m.get("text")!="/start "+token or m["chat"]["type"]!="private":
-            continue
-        uid=m["from"]["id"]
-        member=call("getChatMember",chat_id="@"+s["CHANNEL"].strip("@"),user_id=uid)
-        if member["status"] not in ("member","administrator","creator"):
-            raise ValueError("Подписка не найдена. Подпишись на канал и проверь ещё раз.")
-        with db(url) as c:
-            ok=c.execute("INSERT INTO studio_bonus VALUES (%s,%s) ON CONFLICT DO NOTHING",(name,uid)).rowcount
-        if not ok:
-            raise ValueError("Бонус для этого Telegram или логина уже получен.")
-        st.rerun()
-    st.warning("Открой бота по кнопке выше, нажми Start и сразу повтори проверку.")
+    uid=verified(url,name)
+    if not uid:
+        raise ValueError("Привяжи Telegram.")
+    member=call(s,"getChatMember",chat_id="@"+s["CHANNEL"].strip("@"),user_id=uid)
+    if member["status"] not in ("member","administrator","creator"):
+        raise ValueError("Подписка не найдена. Проверь привязанный Telegram.")
+    with db(url) as c:
+        ok=c.execute("INSERT INTO studio_bonus VALUES (%s,%s) ON CONFLICT DO NOTHING",(name,uid)).rowcount
+    if not ok:
+        raise ValueError("Бонус уже получен.")
+    st.rerun()
 
 def payment(url,name,s):
     keys=("ROBOKASSA_LOGIN","ROBOKASSA_PASSWORD1","ROBOKASSA_PASSWORD2")

@@ -11,7 +11,8 @@ from accounts import login, prepare, restore, issue, revoke, owner, gift
 from streamlit_cookies_controller import CookieController
 import secrets
 from billing import setup, state, finish, offers
-from source import download
+from source import download, inspect_video
+from tgcheck import prepare_tg, verified, send, confirm
 from engine import render, levels, candidates, select
 
 st.set_page_config(page_title="Clipper • Студия",page_icon="✂",layout="centered")
@@ -80,6 +81,35 @@ with st.expander("Публичная оферта · Читать и скача�
 def model():
     return WhisperModel("tiny",device="cpu",compute_type="int8",cpu_threads=2)
 
+def tg_form(url,current=None):
+    ss=st.session_state
+    if not all(st.secrets.get(k) for k in ("BOT_NAME","BOT_TOKEN")):
+        st.warning("Владелец ещё не подключил Telegram-бота.")
+        return
+    key="tg:"+("bind:"+current if current else "new")
+    token=ss.setdefault(key+":token",secrets.token_urlsafe(24))
+    st.caption("Один Telegram — один аккаунт. Сохраняем числовой ID Telegram, не номер телефона.")
+    st.link_button("1 · Открыть бота и нажать Start","https://t.me/"+st.secrets["BOT_NAME"].strip().lstrip("@")+"?start="+token)
+    st.caption("После Start вернись в эту вкладку. Бот пришлёт код только после шага 2.")
+    if st.button("2 · Получить код в Telegram",key=key+":send"):
+        ss[key]=send(url,token,st.secrets)
+    if key not in ss:
+        return
+    pending=ss[key]
+    st.info("Код отправлен в Telegram. Введи его в этой вкладке в течение 10 минут.")
+    with st.form("tg_confirm_"+key,clear_on_submit=True):
+        code=st.text_input("Код из Telegram",max_chars=6,autocomplete="one-time-code")
+        name=current or st.text_input("Логин",autocomplete="username")
+        pw=None if current else st.text_input("Пароль · минимум 10 символов",type="password",autocomplete="new-password")
+        remember=not current and st.checkbox("Запомнить вход на 30 дней",value=True)
+        if st.form_submit_button("Привязать Telegram" if current else "Завершить регистрацию",type="primary"):
+            ss.user=confirm(url,pending,code,name,pw)
+            del ss[key]
+            if remember:
+                ss.session_token=issue(url,ss.user)
+                ss.write_cookie=True
+            st.rerun()
+
 def studio():
     try:
         url=st.secrets["DATABASE_URL"]
@@ -87,9 +117,11 @@ def studio():
         st.warning("Для запуска студии владелец должен добавить DATABASE_URL в Secrets.")
         return
     ss=st.session_state
-    if not ss.get("prepared"):
+    if not ss.get("tg_prepared"):
         prepare(url)
-        ss.prepared=True
+        setup(url)
+        prepare_tg(url)
+        ss.tg_prepared=True
     cookie="__Host-clipper_login"
     if "session_token" not in ss:
         ss.session_token=st.context.cookies.get(cookie)
@@ -107,19 +139,21 @@ def studio():
         st.subheader("Два первых клипа бесплатно")
         st.caption("+1 клип за Telegram · Безлимит за 100 ₽ в месяц.")
         mode=st.radio("Аккаунт",["Войти","Создать аккаунт"],horizontal=True)
+        if mode=="Создать аккаунт":
+            tg_form(url)
+            return
         with st.form("auth",clear_on_submit=True):
             name=st.text_input("Логин",help="Латиница, цифры и _",autocomplete="username")
             pw=st.text_input("Пароль · минимум 10 символов",type="password",autocomplete="current-password" if mode=="Войти" else "new-password")
             remember=st.checkbox("Запомнить вход на 30 дней на этом устройстве",value=True)
             if st.form_submit_button(mode,type="primary"):
-                st.session_state.user=login(url,name,pw,mode=="Создать аккаунт")
+                st.session_state.user=login(url,name,pw,False)
                 if remember:
                     ss.session_token=issue(url,ss.user)
                     ss.write_cookie=True
                 st.rerun()
         return
     name=st.session_state.user
-    setup(url)
     used,active,until,bonus=state(url,name)
     limit=2+int(bonus)
     left,right=st.columns([4,1])
@@ -136,6 +170,10 @@ def studio():
         ss.session_token=None
         ss.write_cookie=True
         st.rerun()
+    if not verified(url,name):
+        st.subheader("Привяжи Telegram к аккаунту")
+        tg_form(url,name)
+        return
     if owner(url,name):
         with st.expander("Администратор · Подарить PRO"):
             if ss.get("gift_message"):
@@ -157,7 +195,7 @@ def studio():
         with st.container(border=True):
             mode=st.radio("Источник",["Файл","Ссылка"],horizontal=True)
             if mode=="Файл":
-                source=st.file_uploader("Видео до 80 МБ",type=["mp4","mov","mkv","webm"])
+                source=st.file_uploader("Видео до 80 МБ",type=["mp4","mov","mkv","webm","ts","m4v","avi"])
             else:
                 source=st.text_input("YouTube или запись Twitch",placeholder="https://www.youtube.com/watch?v=…").strip()
             st.caption("От 30 секунд до 35 минут · Только записи, на которые у тебя есть права")
@@ -171,11 +209,11 @@ def studio():
                     folder=Path(tmp)
                     bar=st.progress(5,"Подготовка записи")
                     if mode=="Файл":
-                        src=folder/"input.mp4"
+                        src=folder/("input"+Path(source.name).suffix.lower())
                         src.write_bytes(source.getbuffer())
                     else:
                         src=download(source,folder)
-                    t=float(subprocess.check_output(["ffprobe","-v","error","-show_entries","format=duration","-of","csv=p=0",str(src)],timeout=25))
+                    t=inspect_video(src)
                     if not 30<=t<=2100:
                         raise ValueError("Выбери запись от 30 секунд до 35 минут.")
                     bar.progress(12,"Распознаём речь")
