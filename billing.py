@@ -3,7 +3,37 @@ import requests
 import streamlit as st
 from accounts import db
 
-API="https://api.yookassa.ru/v3/payments"
+import hashlib
+from decimal import Decimal, InvalidOperation
+from urllib.parse import urlencode
+from xml.etree import ElementTree as ET
+
+API="https://auth.robokassa.ru/Merchant/"
+def sign(*parts):
+    return hashlib.sha256(":".join(parts).encode()).hexdigest()
+
+def check_xml(body,oid):
+    try:
+        root=ET.fromstring(body)
+        for node in root.iter():
+            node.tag=node.tag.split("}")[-1]
+        code=root.findtext("Result/Code")
+        if code=="3":
+            return "pending"
+        if code!="0":
+            raise ValueError("Robokassa не подтвердила запрос. Проверь настройки магазина.")
+        state=root.findtext("State/Code")
+        if state in ("10","60"):
+            return "cancel"
+        if state!="100":
+            return "pending"
+        fields={f.findtext("Name","").lower():f.findtext("Value") for f in root.findall("UserFields/Field")}
+        if Decimal(root.findtext("Info/OutSum","0"))!=Decimal("100") or fields.get("shp_order")!=oid:
+            raise ValueError("Сумма или заказ не совпадают. Не оплачивай повторно, обратись к владельцу.")
+        return "paid"
+    except (ET.ParseError,InvalidOperation):
+        raise ValueError("Ошибка ответа Robokassa. Повтори проверку позже.") from None
+
 
 def setup(url):
     with db(url) as c:
@@ -58,49 +88,43 @@ def telegram(url,name,s):
     st.warning("Открой бота по кнопке выше, нажми Start и сразу повтори проверку.")
 
 def payment(url,name,s):
-    if not all(s.get(k) for k in ("SHOP_ID","SHOP_KEY","APP_URL")):
-        st.caption("Оплата пока не подключена.")
+    keys=("ROBOKASSA_LOGIN","ROBOKASSA_PASSWORD1","ROBOKASSA_PASSWORD2")
+    if not all(s.get(k) for k in keys):
+        st.caption("Владелец ещё не подключил Robokassa.")
         return
-    auth=(str(s["SHOP_ID"]),s["SHOP_KEY"])
+    shop,p1,p2=(str(s[k]) for k in keys)
     with db(url) as c:
-        order=c.execute("SELECT oid,pid,link FROM studio_orders WHERE uname=%s",(name,)).fetchone()
-    if not order or not order[1]:
-        if not st.button("Оформить за 100 ₽",type="primary"):
-            return
-        with db(url) as c:
-            oid=c.execute("""INSERT INTO studio_orders(uname,oid) VALUES (%s,%s)
-            ON CONFLICT(uname) DO UPDATE SET uname=excluded.uname RETURNING oid""",
-            (name,secrets.token_hex(16))).fetchone()[0]
-        r=requests.post(API,auth=auth,headers={"Idempotence-Key":oid},timeout=20,json={
-            "amount":{"value":"100.00","currency":"RUB"},"capture":True,
-            "description":"Clipper • безлимит на один месяц","metadata":{"order":oid},
-            "confirmation":{"type":"redirect","return_url":s["APP_URL"]}})
-        r.raise_for_status()
-        data=r.json()
-        with db(url) as c:
-            c.execute("UPDATE studio_orders SET pid=%s,link=%s WHERE oid=%s AND pid IS NULL",
-                      (data["id"],data["confirmation"]["confirmation_url"],oid))
-        st.rerun()
-    oid,pid,link=order
-    st.link_button("Перейти в ЮKassa · 100 ₽",link)
-    st.caption("После оплаты вернись в свой аккаунт и нажми «Проверить оплату».")
+        order=c.execute("SELECT oid,pid FROM studio_orders WHERE uname=%s",(name,)).fetchone()
+    if not order:
+        if st.button("Купить PRO · 100 ₽",type="primary"):
+            with db(url) as c:
+                c.execute("""INSERT INTO studio_orders(uname,oid,pid) VALUES (%s,%s,%s)
+                    ON CONFLICT DO NOTHING""",(name,secrets.token_hex(16),"rk:"+str(100000000+secrets.randbelow(900000000))))
+            st.rerun()
+        return
+    oid,pid=order
+    if not pid or not pid.startswith("rk:"):
+        st.warning("Остался заказ прежней кассы. Попроси владельца проверить его до новой оплаты.")
+        return
+    inv=pid[3:]
+    params=dict(MerchantLogin=shop,OutSum="100.00",InvId=inv,Description="Clipper PRO - 1 месяц",
+                Culture="ru",Shp_order=oid,SignatureValue=sign(shop,"100.00",inv,p1,"Shp_order="+oid))
+    st.link_button("Оплатить 100 ₽ в Robokassa",API+"Index.aspx?"+urlencode(params))
+    st.caption(f"Заказ №{inv}. После оплаты вернись в этот аккаунт и нажми кнопку ниже.")
     if st.button("Проверить оплату"):
-        r=requests.get(API+"/"+pid,auth=auth,timeout=15)
+        r=requests.get(API+"WebService/Service.asmx/OpStateExt",params={
+            "MerchantLogin":shop,"InvoiceID":inv,"Signature":sign(shop,inv,p2)},timeout=15)
         r.raise_for_status()
-        p=r.json()
-        if p["status"]=="canceled":
+        status=check_xml(r.content,oid)
+        if status=="cancel":
             with db(url) as c:
                 c.execute("DELETE FROM studio_orders WHERE uname=%s AND oid=%s",(name,oid))
             st.rerun()
-        if p["status"]!="succeeded":
-            st.info("Оплата ещё не завершена.")
-            return
-        if not (p.get("paid") and p["id"]==pid and p["metadata"]["order"]==oid
-                and p["amount"]["currency"]=="RUB" and p["amount"]["value"]=="100.00"
-                and p.get("test") is False and p.get("refunded_amount",{}).get("value","0.00")=="0.00"):
-            raise ValueError("Проверка не пройдена. Тестовые и возвращённые платежи не дают доступ.")
-        activate(url,name,oid,pid)
-        st.rerun()
+        elif status=="paid":
+            activate(url,name,oid,pid)
+            st.rerun()
+        else:
+            st.info("Платёж пока не подтверждён. Если деньги списаны, не плати повторно.")
 
 def activate(url,name,oid,pid):
     with db(url) as c:
@@ -120,7 +144,7 @@ def offers(url,name,bonus):
         try:
             payment(url,name,st.secrets)
         except requests.RequestException:
-            st.error("Нет подтверждения ЮKassa. Повтори проверку позже, не плати повторно.")
+            st.error("Нет подтверждения Robokassa. Повтори проверку позже, не плати повторно.")
     if not bonus:
         with st.expander("+1 клип за подписку на Telegram"):
             st.caption("Один раз на Telegram и аккаунт. Для проверки сохраняется числовой ID Telegram.")
