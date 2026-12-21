@@ -23,6 +23,11 @@ def levels(src):
 
 
 def candidates(words, duration, loud, target_seconds=45):
+    if not math.isfinite(duration) or duration<=0:
+        raise ValueError("Длительность должна быть положительной.")
+    if duration<=target_seconds:
+        line=" ".join(w[2] for w in words if 0<=w[0]<duration)
+        return [(0,duration,line,0)] if line else []
     starts = [w[0] for w in words]
     result = []
     for t in sorted(set([*range(0, int(duration-30)+1, 15), max(0, duration-45)])):

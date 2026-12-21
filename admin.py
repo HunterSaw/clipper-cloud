@@ -29,6 +29,8 @@ def report(url, actor, kind, search="", filter_by="Все"):
                 (SELECT coalesce(sum(ready),0) FROM studio_jobs) AS clips FROM clipper_accounts""").fetchone()
         if kind == "users":
             return c.execute("""SELECT a.username,a.created_at,a.used,a.extra_clips,a.until_at,a.blocked,
+                CASE WHEN a.until_at>now() THEN a.plan_key ELSE 'free' END AS plan_key,
+                CASE WHEN a.until_at>now() THEN a.plan_batch ELSE 3 END AS plan_batch,
                 t.uid AS telegram_id,t.linked_at,
                 EXISTS(SELECT 1 FROM studio_owners o WHERE o.uname=a.username) AS admin,
                 EXISTS(SELECT 1 FROM studio_bonus b WHERE b.uname=a.username) AS bonus
@@ -112,6 +114,7 @@ def show_table(rows, key):
             "oid":"Заказ","id":"ID задания","source_name":"Источник","requested":"Запрошено",
             "ready":"Готово","status":"Статус","finished_at":"Завершено","actor":"Администратор",
             "target":"Получатель","action":"Действие","detail":"Причина"}
+    labels.update({"plan_key":"Тариф","plan_batch":"Клипов за запуск"})
     st.dataframe(rows, hide_index=True, use_container_width=True,
                  column_config={k:st.column_config.Column(v) for k,v in labels.items()})
     st.download_button("Экспорт CSV", csv_bytes(rows), f"clipper_{key}.csv", "text/csv", key="csv_" + key)
@@ -124,7 +127,7 @@ def panel(url, name):
     stats = report(url, name, "stats")
     for col, label, val in zip(st.columns(4), ("Пользователей", "Активных PRO", "Готовых клипов", "Выручка, ₽"), (stats["users"], stats["pro"], stats["clips"], stats["revenue"])):
         col.metric(label, val)
-    section = st.radio("Раздел управления", ["Обзор", "Пользователи", "Платежи", "Задания", "Журнал", "Диагностика"], horizontal=True, label_visibility="collapsed")
+    section = st.radio("Раздел управления", ["Обзор", "Пользователи", "Тарифы", "Платежи", "Задания", "Журнал", "Диагностика"], horizontal=True, label_visibility="collapsed")
     if st.button("Обновить данные", key="admin_refresh"):
         st.rerun()
     if section == "Обзор":
@@ -146,9 +149,13 @@ def panel(url, name):
         with st.container(border=True):
             st.subheader("Управление аккаунтом")
             target = st.selectbox("Пользователь", [r["username"] for r in rows])
-            labels = {"Выдать / продлить PRO": "grant_pro", "Отозвать PRO": "revoke_pro", "Начислить клипы": "add_clips", "Сбросить расход": "reset_usage", "Заблокировать": "block", "Разблокировать": "unblock", "Завершить сохранённые сессии": "revoke_sessions"}
+            labels = {"Выбрать тариф": "assign_plan", "Отключить платный тариф": "revoke_pro", "Начислить клипы": "add_clips", "Сбросить расход": "reset_usage", "Заблокировать": "block", "Разблокировать": "unblock", "Завершить сохранённые сессии": "revoke_sessions"}
             label = st.selectbox("Действие", list(labels))
             value = st.selectbox("Дней PRO", [1, 7, 30, 90, 365], index=2) if labels[label] == "grant_pro" else int(st.number_input("Количество клипов", 1, 100, 5)) if labels[label] == "add_clips" else 0
+            if labels[label]=='assign_plan':
+                import plans
+                chosen_plan=st.selectbox('Тариф пользователя',['free','pro','pro_plus'],format_func=lambda k:{'free':'STARTER','pro':'PRO','pro_plus':'PRO+'}[k])
+                chosen_days=st.selectbox('Срок тарифа, дней',[1,7,30,90,365],index=2)
             nonce = st.session_state.setdefault("admin_nonce", secrets.token_hex(16))
             with st.form("moderation"):
                 reason = st.text_input("Причина изменения", max_chars=500)
@@ -157,10 +164,37 @@ def panel(url, name):
                 if st.form_submit_button("Применить изменение", type="primary"):
                     if not agree:
                         raise ValueError("Подтвердите действие.")
-                    moderate(url, name, pw, target, labels[label], value, reason, nonce)
+                    if labels[label]=='assign_plan':
+                        plans.assign(url,name,pw,target,chosen_plan,chosen_days,reason,nonce)
+                    else:
+                        moderate(url, name, pw, target, labels[label], value, reason, nonce)
                     del st.session_state.admin_nonce
                     st.session_state.flash = "Изменение выполнено и записано в журнал."
                     st.rerun()
+    elif section == 'Тарифы':
+        import plans
+        st.subheader('Цены и условия тарифов')
+        st.caption('Новые цены применяются только к новым заказам. Уже созданные заказы и выданные лимиты сохраняются.')
+        rows=plans.catalog(url,name,admin=True)
+        show_table(rows,'plans')
+        key=st.selectbox('Редактировать тариф',[r['key'] for r in rows],format_func=lambda k:next(r['name'] for r in rows if r['key']==k))
+        plan=next(r for r in rows if r['key']==key)
+        nonce=st.session_state.setdefault('plan_nonce',secrets.token_hex(16))
+        with st.form('configure_plan_'+key):
+            price=st.number_input('Цена, ₽',min_value=1,max_value=100000,value=plan['price_rub'],placeholder='Укажите цену тарифа')
+            days=st.number_input('Срок, дней',min_value=1,max_value=365,value=plan['days'])
+            batch=st.number_input('Клипов за запуск',min_value=1,max_value=12,value=plan['max_batch'])
+            enabled=st.checkbox('Доступен для покупки',value=plan['enabled'])
+            reason=st.text_input('Причина изменения тарифа',max_chars=500)
+            pw=st.text_input('Пароль администратора',type='password')
+            agree=st.checkbox('Подтверждаю новые условия и их соответствие публичной оферте')
+            if st.form_submit_button('Сохранить тариф',type='primary'):
+                if not agree:
+                    raise ValueError('Подтвердите изменение условий.')
+                plans.configure(url,name,pw,key,price,int(days),int(batch),enabled,reason,nonce)
+                del st.session_state.plan_nonce
+                st.session_state.flash='Условия тарифа сохранены.'
+                st.rerun()
     elif section == "Платежи":
         st.subheader("Подтверждённые платежи")
         show_table(report(url, name, "payments"), "payments")

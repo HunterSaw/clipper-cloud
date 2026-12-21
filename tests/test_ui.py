@@ -1,5 +1,6 @@
 from pathlib import Path
 import streamlit as st
+import session_bridge
 from streamlit.testing.v1 import AppTest
 from test_integration import database
 
@@ -8,6 +9,7 @@ APP=str(Path(__file__).resolve().parents[1]/"cloud_app.py")
 
 
 def app(monkeypatch, database, user=None):
+    monkeypatch.setattr(session_bridge,'browser_session',lambda command=None:{'ready':True})
     monkeypatch.setattr(st.secrets,"_secrets",{"DATABASE_URL":database,"BOT_NAME":"clipper_test_bot","BOT_TOKEN":"test-not-a-real-token"})
     at=AppTest.from_file(APP,default_timeout=20)
     at.session_state["session_token"]=None
@@ -41,7 +43,10 @@ def test_member_studio(monkeypatch,database):
     nav.set_value("История").run()
     assert not at.exception
     nav=next(r for r in at.radio if r.label=="Навигация")
-    nav.set_value("Тариф и профиль").run()
+    nav.set_value("Тарифы и оплата").run()
+    assert not at.exception and not at.error
+    nav=next(r for r in at.radio if r.label=="Навигация")
+    nav.set_value("Профиль").run()
     assert not at.exception and not at.error
 
 
@@ -49,6 +54,6 @@ def test_admin_sections(monkeypatch,database):
     at=app(monkeypatch,database,"owner")
     next(r for r in at.radio if r.label=="Навигация").set_value("Админ-панель").run()
     assert not at.exception and not at.error
-    for section in ("Пользователи","Платежи","Задания","Журнал","Диагностика"):
+    for section in ("Пользователи","Тарифы","Платежи","Задания","Журнал","Диагностика"):
         next(r for r in at.radio if r.label=="Раздел управления").set_value(section).run()
         assert not at.exception and not at.error,section

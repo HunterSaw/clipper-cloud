@@ -13,7 +13,7 @@ API="https://auth.robokassa.ru/Merchant/"
 def sign(*parts):
     return hashlib.sha256(":".join(parts).encode()).hexdigest()
 
-def check_xml(body,oid):
+def check_xml(body,oid,amount=100):
     try:
         root=ET.fromstring(body)
         for node in root.iter():
@@ -29,7 +29,7 @@ def check_xml(body,oid):
         if state!="100":
             return "pending"
         fields={f.findtext("Name","").lower():f.findtext("Value") for f in root.findall("UserFields/Field")}
-        if Decimal(root.findtext("Info/OutSum","0"))!=Decimal("100") or fields.get("shp_order")!=oid:
+        if Decimal(root.findtext("Info/OutSum","0"))!=Decimal(str(amount)) or fields.get("shp_order")!=oid:
             raise ValueError("Сумма или заказ не совпадают. Не оплачивай повторно, обратись к владельцу.")
         return "paid"
     except (ET.ParseError,InvalidOperation):
@@ -45,6 +45,13 @@ def setup(url):
         uname text primary key, tg bigint unique not null)""")
         c.execute("""CREATE TABLE IF NOT EXISTS studio_orders(
         uname text primary key, oid text unique not null, pid text unique, link text)""")
+        c.execute("ALTER TABLE studio_orders ADD COLUMN IF NOT EXISTS plan_key text NOT NULL DEFAULT 'pro'")
+        c.execute("ALTER TABLE studio_orders ADD COLUMN IF NOT EXISTS amount_rub integer NOT NULL DEFAULT 100")
+        c.execute("ALTER TABLE studio_orders ADD COLUMN IF NOT EXISTS days integer NOT NULL DEFAULT 30")
+        c.execute("ALTER TABLE studio_orders ADD COLUMN IF NOT EXISTS max_batch integer NOT NULL DEFAULT 6")
+        c.execute("ALTER TABLE studio_payments ADD COLUMN IF NOT EXISTS plan_key text NOT NULL DEFAULT 'pro'")
+    from plans import setup_plans
+    setup_plans(url)
 
 def state(url,name):
     require_access(url,name)
@@ -84,71 +91,121 @@ def telegram(url,name,s):
         raise ValueError("Бонус уже получен.")
     st.rerun()
 
-def payment(url,name,s):
+def create_order(url,name,key):
+    require_access(url,name)
+    with db(url) as c:
+        current_key,current_batch,active=c.execute("SELECT plan_key,plan_batch,coalesce(until_at>now(),false) FROM clipper_accounts WHERE username=%s FOR UPDATE",(name,)).fetchone()
+        check_access(c,name)
+        row=c.execute("SELECT price_rub,days,max_batch,enabled FROM studio_plans WHERE key=%s",(key,)).fetchone()
+        if not row or not row[3] or row[0] is None:
+            raise ValueError("Покупка тарифа ещё не настроена администратором.")
+        ranks={'pro':1,'pro_plus':2}
+        if active and key!=current_key and ranks.get(key,0)<=ranks.get(current_key,0):
+            raise ValueError("Понижение доступно после окончания текущего тарифа.")
+        oid=secrets.token_hex(16)
+        pid="rk:"+str(100000000+secrets.randbelow(900000000))
+        # Freeze the price and entitlement at checkout, never trust browser amounts.
+        c.execute("""INSERT INTO studio_orders(uname,oid,pid,plan_key,amount_rub,days,max_batch)
+            VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(uname) DO NOTHING""",
+            (name,oid,pid,key,row[0],row[1],row[2]))
+
+
+def payment(url,name,s,plan_key="pro",accepted=False):
     require_access(url,name)
     keys=("ROBOKASSA_LOGIN","ROBOKASSA_PASSWORD1","ROBOKASSA_PASSWORD2")
     if not all(s.get(k) for k in keys):
-        st.caption("Владелец ещё не подключил Robokassa.")
+        st.info("Покупка пока не подключена. Администратор может выдать тариф вручную.")
         return
     shop,p1,p2=(str(s[k]) for k in keys)
     with db(url) as c:
-        order=c.execute("SELECT oid,pid FROM studio_orders WHERE uname=%s",(name,)).fetchone()
+        order=c.execute("SELECT oid,pid,plan_key,amount_rub,days FROM studio_orders WHERE uname=%s",(name,)).fetchone()
     if not order:
-        if st.button("Купить PRO · 100 ₽",type="primary"):
-            with db(url) as c:
-                c.execute("""INSERT INTO studio_orders(uname,oid,pid) VALUES (%s,%s,%s)
-                    ON CONFLICT DO NOTHING""",(name,secrets.token_hex(16),"rk:"+str(100000000+secrets.randbelow(900000000))))
+        if st.button("Перейти к оплате",type="primary",disabled=not accepted):
+            create_order(url,name,plan_key)
             st.rerun()
         return
-    oid,pid=order
+    oid,pid,key,amount,days=order
     if not pid or not pid.startswith("rk:"):
-        st.warning("Остался заказ прежней кассы. Попроси владельца проверить его до новой оплаты.")
+        st.warning("Остался заказ прежней кассы. Попросите владельца проверить его до новой оплаты.")
         return
     inv=pid[3:]
-    params=dict(MerchantLogin=shop,OutSum="100.00",InvId=inv,Description="Clipper PRO - 1 месяц",
-                Culture="ru",Shp_order=oid,SignatureValue=sign(shop,"100.00",inv,p1,"Shp_order="+oid))
-    st.link_button("Оплатить 100 ₽ в Robokassa",API+"Index.aspx?"+urlencode(params))
-    st.caption(f"Заказ №{inv}. После оплаты вернись в этот аккаунт и нажми кнопку ниже.")
+    outsum=f"{amount:.2f}"
+    params=dict(MerchantLogin=shop,OutSum=outsum,InvId=inv,Description=f"Clipper {key} - {days} дней",
+                Culture="ru",Shp_order=oid,SignatureValue=sign(shop,outsum,inv,p1,"Shp_order="+oid))
+    st.link_button(f"Оплатить {amount} ₽ в Robokassa",API+"Index.aspx?"+urlencode(params))
+    st.caption(f"Ожидающий заказ №{inv} · {key} · {days} дней. Цена зафиксирована при создании.")
     if st.button("Проверить оплату"):
         r=requests.get(API+"WebService/Service.asmx/OpStateExt",params={
             "MerchantLogin":shop,"InvoiceID":inv,"Signature":sign(shop,inv,p2)},timeout=15)
         r.raise_for_status()
-        status=check_xml(r.content,oid)
+        status=check_xml(r.content,oid,amount)
         if status=="cancel":
             with db(url) as c:
                 c.execute("DELETE FROM studio_orders WHERE uname=%s AND oid=%s",(name,oid))
             st.rerun()
         elif status=="paid":
             activate(url,name,oid,pid)
+            st.session_state.flash="Оплата подтверждена. Тариф обновлён."
             st.rerun()
         else:
-            st.info("Платёж пока не подтверждён. Если деньги списаны, не плати повторно.")
+            st.info("Платёж пока не подтверждён. Если деньги списаны, не оплачивайте повторно.")
+
 
 def activate(url,name,oid,pid):
     with db(url) as c:
+        c.execute("SELECT username FROM clipper_accounts WHERE username=%s FOR UPDATE",(name,))
         check_access(c,name)
-        if not c.execute("DELETE FROM studio_orders WHERE uname=%s AND oid=%s AND pid=%s RETURNING oid",
-                         (name,oid,pid)).fetchone():
+        row=c.execute("""DELETE FROM studio_orders WHERE uname=%s AND oid=%s AND pid=%s
+            RETURNING plan_key,amount_rub,days,max_batch""",(name,oid,pid)).fetchone()
+        if not row:
             return False
-        c.execute("INSERT INTO studio_payments(pid,uname,oid,amount_rub) VALUES (%s,%s,%s,100)",
-                  (pid,name,oid))
-        c.execute("""UPDATE clipper_accounts SET until_at=greatest(now(),until_at)+interval '1 month'
-                  WHERE username=%s""",(name,))
+        key,amount,days,batch=row
+        c.execute("INSERT INTO studio_payments(pid,uname,oid,amount_rub,plan_key) VALUES (%s,%s,%s,%s,%s)",
+                  (pid,name,oid,amount,key))
+        c.execute("""UPDATE clipper_accounts SET until_at=CASE WHEN plan_key=%s THEN greatest(now(),until_at)
+            ELSE now() END+make_interval(days=>%s),plan_key=%s,plan_batch=%s WHERE username=%s""",
+                  (key,days,key,batch,name))
         return True
+
 
 def offers(url,name,bonus):
     require_access(url,name)
-    with st.container(border=True):
-        st.subheader("Безлимит · 100 ₽ / месяц")
-        st.caption("Без лимита по числу клипов. Продление вручную. До 35 минут на исходник.")
+    from plans import catalog,current
+    active=current(url,name)
+    st.markdown("### Тарифы · покупка и продление")
+    st.caption("Все тарифы принимают записи до 60 минут. Продление — вручную, без автосписаний.")
+    available=catalog(url,name)
+    cols=st.columns(1+len(available))
+    with cols[0]:
+        with st.container(border=True):
+            st.subheader("STARTER")
+            st.metric("Стоимость","Бесплатно")
+            st.write("2 клипа + бонусы")
+            st.caption("Все форматы кадра и субтитры. После расхода лимита выберите платный тариф.")
+    for col,plan in zip(cols[1:],available):
+        with col:
+            with st.container(border=True):
+                st.subheader(plan['name'])
+                st.metric("Стоимость",f"{plan['price_rub']} ₽" if plan['price_rub'] else "Скоро")
+                st.write(f"Безлимит · до {plan['max_batch']} клипов за запуск")
+                st.caption(f"Срок {plan['days']} дней")
+                if active['key']==plan['key']:
+                    st.success("Ваш текущий тариф")
+                if not plan['enabled']:
+                    st.caption("Продажи временно выключены")
+    ranks={'pro':1,'pro_plus':2}
+    selectable=[p for p in available if p['enabled'] and p['price_rub'] is not None
+                and (not active['active'] or p['key']==active['key'] or ranks.get(p['key'],0)>ranks.get(active['key'],0))]
+    if selectable:
+        selection=st.selectbox("Купить / продлить / повысить тариф",[p['key'] for p in selectable],
+                               format_func=lambda key:next(p['name'] for p in selectable if p['key']==key))
+        st.caption("Тот же тариф продлевается от текущей даты окончания. При повышении новый тариф действует с оплаты; остаток прежнего срока не переносится.")
+        accepted=st.checkbox("Принимаю публичную оферту и условия выбранного тарифа")
         try:
-            payment(url,name,st.secrets)
+            payment(url,name,st.secrets,selection,accepted)
         except requests.RequestException:
-            st.error("Нет подтверждения Robokassa. Повтори проверку позже, не плати повторно.")
+            st.error("Нет подтверждения Robokassa. Повторите проверку позже, не оплачивайте повторно.")
     if not bonus:
         with st.expander("+1 клип за подписку на Telegram"):
-            st.caption("Один раз на Telegram и аккаунт. Для проверки сохраняется числовой ID Telegram.")
-            try:
-                telegram(url,name,st.secrets)
-            except requests.RequestException:
-                st.error("Не удалось проверить Telegram. Проверь права бота и подключение.")
+            st.caption("Один раз на Telegram и аккаунт.")
+            telegram(url,name,st.secrets)

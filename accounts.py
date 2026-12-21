@@ -75,6 +75,14 @@ def issue(url,name):
                   (digest(token),name))
     return token
 
+
+def renew(url,token):
+    """Sliding lifetime without rotating a token shared by several open tabs."""
+    if not restore(url,token):
+        return False
+    with db(url) as c:
+        return bool(c.execute("UPDATE studio_sessions SET expires=now()+interval '30 days' WHERE digest=%s AND expires<now()+interval '7 days' RETURNING digest",(digest(token),)).fetchone())
+
 def restore(url,token):
     if not isinstance(token,str) or not re.fullmatch("[a-zA-Z0-9_-]{43}",token):
         return None

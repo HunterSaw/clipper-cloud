@@ -43,7 +43,11 @@ def test_download_options_and_output(monkeypatch, tmp_path):
         assert opts["js_runtimes"]["node"]
         assert opts["merge_output_format"] == "mp4"
         assert opts["match_filter"]({"duration": 120}) is None
-        assert opts["match_filter"]({"duration": 3000})
+        assert opts["match_filter"]({"duration": 3000}) is None
+        assert opts["match_filter"]({"duration": 3600}) is None
+        assert opts["match_filter"]({"duration": 1}) is None
+        assert opts["match_filter"]({"duration": 0})
+        assert opts["match_filter"]({"duration": 3601})
         assert opts["match_filter"]({"duration": 120, "is_live": True})
         assert opts["match_filter"]({"duration": float("nan")})
         assert opts["match_filter"]({})
@@ -65,7 +69,7 @@ def test_size_guard(monkeypatch, tmp_path):
         guard({"filename": "video", "downloaded_bytes": source.MAX_BYTES // 2 + 1})
         guard({"filename": "audio", "downloaded_bytes": source.MAX_BYTES // 2 + 1})
     fake_downloader(monkeypatch, effect)
-    with pytest.raises(ValueError, match="240"):
+    with pytest.raises(ValueError, match="500"):
         source.download("youtu.be/dQw4w9WgXcQ", tmp_path)
 
 

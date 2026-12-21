@@ -51,7 +51,7 @@ def test_quota_concurrency_and_payment(database):
     assert sum(bool(r) for r in results) == 2
     with db(url) as c:
         c.execute("INSERT INTO studio_bonus VALUES ('member',123)")
-        c.execute("INSERT INTO studio_orders VALUES ('member','order1','pay1',NULL)")
+        c.execute("INSERT INTO studio_orders(uname,oid,pid,link) VALUES ('member','order1','pay1',NULL)")
     assert billing.finish(url, "member")
     assert not billing.finish(url, "member")
     assert not billing.activate(url, "member", "order1", "wrong")

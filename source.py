@@ -8,9 +8,15 @@ from urllib.parse import urlsplit, parse_qs
 from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError
 
-MAX_BYTES = 240 * 1024**2
-MIN_DURATION = 30
-MAX_DURATION = 2100
+MAX_BYTES = 500 * 1024**2
+MIN_DURATION = 0
+MAX_DURATION = 3600
+
+
+def validate_duration(duration):
+    if not isinstance(duration,(int,float)) or not math.isfinite(duration) or not 0 < duration <= MAX_DURATION:
+        raise ValueError("Нужна запись длиннее 0 секунд и не более 60 минут.")
+    return duration
 
 
 def inspect_video(path):
@@ -83,18 +89,18 @@ def download(url, folder, progress=None):
             return "Дождитесь окончания эфира и обработки записи площадкой."
         duration = info.get("duration")
         if not incomplete and (not isinstance(duration, (int, float)) or not math.isfinite(duration)
-                               or not MIN_DURATION <= duration <= MAX_DURATION):
-            return "Нужна запись от 30 секунд до 35 минут. Для длинного VOD загрузите отрывок файлом."
+                               or not MIN_DURATION < duration <= MAX_DURATION):
+            return "Нужна готовая запись длиннее 0 секунд и не более 60 минут."
         size = info.get("filesize")
         if size and size > MAX_BYTES:
-            return "Запись превышает 240 МБ. Загрузите сжатый файл."
+            return "Запись превышает 500 МБ. Загрузите сжатый файл."
 
     downloaded = {}
     def guard(data):
         filename = data.get("filename", "stream")
         downloaded[filename] = data.get("downloaded_bytes", 0)
         if sum(downloaded.values()) > MAX_BYTES or sum(p.stat().st_size for p in folder.iterdir() if p.is_file()) > MAX_BYTES:
-            raise ValueError("Запись превышает 240 МБ. Загрузите сжатый файл.")
+            raise ValueError("Запись превышает 500 МБ. Загрузите сжатый файл.")
         if progress and data.get("status") == "downloading":
             total = data.get("total_bytes") or data.get("total_bytes_estimate") or 0
             progress(min(.99, downloaded[filename] / total) if total else None)
@@ -109,7 +115,7 @@ def download(url, folder, progress=None):
         with YoutubeDL(options) as dl:
             result = dl.extract_info(link, download=True)
             if result is None:
-                raise ValueError("Запись пропущена: нужна публичная обработанная запись от 30 секунд до 35 минут и до 240 МБ.")
+                raise ValueError("Запись пропущена: нужна публичная обработанная запись до 60 минут и до 500 МБ.")
     except DownloadError as exc:
         reason = str(exc).lower()
         if any(s in reason for s in ("private", "subscriber", "members", "not available", "404")):
@@ -123,5 +129,5 @@ def download(url, folder, progress=None):
         raise ValueError(msg) from None
     files = [p for p in folder.glob("record.*") if p.suffix.lower() in (".mp4", ".mkv", ".webm", ".ts", ".mov")]
     if len(files) != 1 or not 0 < files[0].stat().st_size <= MAX_BYTES:
-        raise ValueError("Не удалось получить видео до 240 МБ. Попробуйте загрузить файл.")
+        raise ValueError("Не удалось получить видео до 500 МБ. Попробуйте загрузить файл.")
     return files[0]

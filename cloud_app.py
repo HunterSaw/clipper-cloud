@@ -8,16 +8,17 @@ import secrets
 import logging
 import streamlit as st
 import psycopg
-from accounts import login, prepare, restore, issue, revoke, owner
-from streamlit_cookies_controller import CookieController
+from accounts import login, prepare, restore, issue, renew, revoke, owner
+from session_bridge import browser_session
 from billing import setup, state, finish, offers
-from source import canonical, download, inspect_video
+from source import canonical, download, inspect_video,validate_duration,MAX_BYTES
 from tgcheck import prepare_tg, verified, send, confirm
 from access import require_access
 from engine import render, levels, candidates, select, srt
 import jobs
 import admin
 import ui
+import plans
 
 st.set_page_config(page_title="Clipper · Creator Workspace", page_icon="✂", layout="wide")
 ui.style()
@@ -54,7 +55,7 @@ def logout(url):
     revoke(url, ss.get("session_token"))
     ss.clear()
     ss.session_token = None
-    ss.write_cookie = True
+    ss.cookie_write = {'token':None,'nonce':secrets.token_hex(12)}
     st.rerun()
 
 
@@ -66,7 +67,10 @@ def authorize(url, name, remember):
     ss.pop("pending_remember", None)
     if remember:
         ss.session_token = issue(url, name)
-        ss.write_cookie = True
+        ss.cookie_write = {'token':ss.session_token,'nonce':secrets.token_hex(12)}
+    else:
+        ss.session_token=None
+        ss.cookie_write={'token':None,'nonce':secrets.token_hex(12)}
     st.rerun()
 
 
@@ -146,6 +150,9 @@ def auth_screen(url):
 def process(url, name, source, mode, count, ratio, quality, captions, seconds, language):
     require_access(url, name)
     used, active, until, bonus, extra = state(url, name)
+    entitlement=plans.current(url,name)
+    if not isinstance(count,int) or not 1<=count<=entitlement['max_batch']:
+        raise ValueError('Число клипов превышает лимит тарифа.')
     if not active and count > max(0, 2 + int(bonus) + extra - used):
         raise ValueError("Лимит изменился. Выберите меньше клипов.")
     job_id = secrets.token_hex(16)
@@ -159,15 +166,14 @@ def process(url, name, source, mode, count, ratio, quality, captions, seconds, l
             folder = Path(tmp)
             bar = st.progress(0, "Подготовка записи")
             if mode == "Файл":
-                if source.size > 80 * 1024**2:
-                    raise ValueError("Файл больше 80 МБ. Сожмите запись.")
+                if not 0<source.size <= MAX_BYTES:
+                    raise ValueError("Нужен непустой файл до 500 МБ. Сожмите запись.")
                 src = folder / ("input" + Path(source.name).suffix.lower())
                 src.write_bytes(source.getbuffer())
             else:
                 src = download(source, folder, lambda p: bar.progress(int(10 * (p or 0)), "Скачиваем запись"))
             t = inspect_video(src)
-            if not 30 <= t <= 2100:
-                raise ValueError("Выберите запись от 30 секунд до 35 минут.")
+            validate_duration(t)
             bar.progress(12, "Распознаём речь")
             segs, _ = model().transcribe(str(src), word_timestamps=True, vad_filter=True,
                                         language={"Авто": None, "Русский": "ru", "English": "en"}[language])
@@ -239,13 +245,13 @@ def editor(url, name, used, active, bonus, extra):
     st.caption("01 Источник → 02 Настройки → 03 Готовые моменты")
     remaining = max(0, 2 + int(bonus) + extra - used)
     if not active and not remaining:
-        st.info("Бесплатные клипы закончились. Откройте раздел «Тариф и профиль».")
+        st.info("Бесплатные клипы закончились. Откройте раздел «Тарифы и оплата».")
         results_view()
         return
     with st.container(border=True):
         mode = st.radio("Источник", ["Файл", "Ссылка"], horizontal=True)
         if mode == "Файл":
-            source = st.file_uploader("Перетащите видео · до 80 МБ", type=["mp4", "mov", "mkv", "webm", "ts", "m4v", "avi"])
+            source = st.file_uploader("Перетащите видео · до 500 МБ", type=["mp4", "mov", "mkv", "webm", "ts", "m4v", "avi"])
         else:
             source = st.text_input("YouTube / Twitch", placeholder="youtu.be/… или twitch.tv/videos/…").strip()
             if source:
@@ -253,9 +259,10 @@ def editor(url, name, used, active, bonus, extra):
                     st.caption("Источник: " + canonical(source))
                 except ValueError as exc:
                     st.warning(str(exc))
-        st.caption("Готовая запись со звуком · 30 секунд – 35 минут · ссылки до 240 МБ")
+        st.caption("Готовая запись со звуком · длиннее 0 секунд и до 60 минут включительно · файл или ссылка до 500 МБ")
         a, b, c = st.columns(3)
-        count = a.selectbox("Клипов за запуск", list(range(1, min(6, remaining if not active else 6) + 1)))
+        batch_limit=plans.current(url,name)['max_batch']
+        count = a.selectbox("Клипов за запуск", list(range(1, min(batch_limit, remaining if not active else batch_limit) + 1)))
         ratio = b.selectbox("Формат кадра", ["9:16", "1:1", "16:9"])
         quality = c.selectbox("Качество", ["720p", "1080p"])
         with st.expander("Дополнительные настройки"):
@@ -271,14 +278,12 @@ def editor(url, name, used, active, bonus, extra):
 
 def profile(url, name, active, until, bonus):
     require_access(url, name)
-    st.markdown("### Тариф и профиль")
+    st.markdown("### Профиль и безопасность")
     st.success(f"Telegram подтверждён · аккаунт {name}")
     if active:
-        st.info(f"PRO действует до {until:%d.%m.%Y %H:%M %Z}. До 6 клипов за запуск.")
-    legal()
-    if Path(__file__).with_name("oferta.docx").is_file():
-        offers(url, name, bonus)
-    st.caption("Оплата разовая, автоматического списания нет. Безлимит относится к количеству клипов, не к длительности исходника.")
+        ent=plans.current(url,name)
+        st.info(f"{ent['name']} действует до {until:%d.%m.%Y %H:%M %Z}. До {ent['max_batch']} клипов за запуск.")
+    st.caption('Сохранённый вход действует до 30 дней. При блокировке аккаунта или отзыве сессий доступ закрывается.')
     st.subheader("Безопасность")
     if st.button("Завершить сохранённые сессии на всех устройствах"):
         with __import__("accounts").db(url) as c:
@@ -295,28 +300,59 @@ def studio():
         st.error("Доступ закрыт. Для запуска администратор должен добавить DATABASE_URL, BOT_NAME и BOT_TOKEN в Secrets.")
         legal()
         return
-    if not ss.get("prepared"):
+    if ss.get('schema_version')!=2:
         prepare(url)
         setup(url)
         prepare_tg(url)
         jobs.prepare_jobs(url)
         admin.prepare_admin(url)
-        ss.prepared = True
-    cookie = "__Host-clipper_login"
-    if "session_token" not in ss:
-        ss.session_token = st.context.cookies.get(cookie)
-    if ss.pop("write_cookie", False):
-        CookieController().set(cookie, ss.session_token or "", path="/",
-                               max_age=2592000 if ss.session_token else 0, secure=True, same_site="lax")
-    if ss.session_token:
+        ss.schema_version = 2
+    # A browser acknowledgement prevents reruns from discarding a cookie write.
+    feedback=browser_session(ss.get('cookie_write')) or {}
+    command=ss.get('cookie_write')
+    if command and feedback.get('nonce')==command['nonce']:
+        if not feedback.get('write_ok'):
+            ss.auth_warning='Браузер не сохранил вход. Разрешите cookies для сайта и откройте его напрямую, не во встроенной вкладке.'
+        else:
+            ss.pop('auth_warning',None)
+        ss.pop('cookie_write',None)
+        # Remount with a read command so the last write can never be replayed after logout.
+        st.rerun()
+    if command:
+        st.info('Сохраняем вход в браузере…' if command.get('token') else 'Завершаем сохранённый вход…')
+        if st.button('Продолжить без сохранения входа'):
+            ss.pop('cookie_write',None)
+            ss.auth_warning='Сохранение входа пропущено. После обновления страницы потребуется войти заново.'
+            st.rerun()
+        return
+    if ss.get('auth_warning'):
+        st.warning(ss.auth_warning)
+    if not feedback.get('ready') and not ss.get('user') and not ss.get('cookie_skip_wait'):
+        st.info('Восстанавливаем вход из браузера…')
+        if st.button('Открыть форму входа'):
+            ss.cookie_skip_wait=True
+            st.rerun()
+        return
+    if 'session_token' not in ss:
+        ss.session_token=None
+    if not ss.get('user') and not ss.get('session_token') and not command:
+        candidate=feedback.get('token')
+        if isinstance(candidate,str) and candidate!=ss.get('rejected_cookie'):
+            ss.session_token=candidate
+    if ss.get('session_token'):
         saved = restore(url, ss.session_token)
         if saved:
             ss.user = saved
+            if renew(url,ss.session_token) and not command:
+                ss.cookie_write={'token':ss.session_token,'nonce':secrets.token_hex(12)}
+                st.rerun()
         else:
+            ss.rejected_cookie=ss.session_token
             ss.pop("user", None)
             ss.pop("batch", None)
             ss.session_token = None
-            ss.write_cookie = True
+            ss.cookie_write={'token':None,'nonce':secrets.token_hex(12)}
+            ss.flash='Сессия истекла или отозвана. Войдите заново.'
             st.rerun()
     if not ss.get("user"):
         auth_screen(url)
@@ -324,16 +360,17 @@ def studio():
     name = ss.user
     require_access(url, name)
     used, active, until, bonus, extra = state(url, name)
+    entitlement=plans.current(url,name)
     is_admin = owner(url, name)
     with st.sidebar:
         st.markdown("## ✂ clipper")
         st.caption("CREATOR WORKSPACE")
-        sections = ["Студия", "История", "Тариф и профиль"] + (["Админ-панель"] if is_admin else [])
+        sections = ["Студия", "История", "Тарифы и оплата", "Профиль"] + (["Админ-панель"] if is_admin else [])
         page = st.radio("Навигация", sections, label_visibility="collapsed")
         st.divider()
         st.write(name)
         st.caption("● Telegram подтверждён")
-        st.caption("PRO" if active else "STARTER")
+        st.caption(entitlement['name'])
         if st.button("Выйти", use_container_width=True):
             logout(url)
         st.divider()
@@ -348,7 +385,7 @@ def studio():
         remaining = max(0, 2 + int(bonus) + extra - used)
         a, b, c = st.columns(3)
         a.metric("Доступно клипов", "Безлимит" if active else remaining)
-        b.metric("Тариф", "PRO" if active else "STARTER")
+        b.metric("Тариф", entitlement['name'])
         c.metric("Telegram", "Подтверждён")
         st.write("")
         editor(url, name, used, active, bonus, extra)
@@ -360,6 +397,10 @@ def studio():
             st.info("Здесь появятся ваши первые задания.")
         else:
             admin.show_table([{k: v for k, v in r.items() if k not in ("uname", "clips")} for r in rows], "history")
+    elif page=='Тарифы и оплата':
+        legal()
+        if Path(__file__).with_name('oferta.docx').is_file():
+            offers(url,name,bonus)
     else:
         profile(url, name, active, until, bonus)
 

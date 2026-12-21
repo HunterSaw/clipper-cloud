@@ -1,0 +1,32 @@
+<!doctype html><html><head><meta charset="utf-8"></head><body><script>
+// Streamlit Components v1 protocol. Keep this widget mounted on every rerun.
+const send=(type,extra={})=>window.parent.postMessage({isStreamlitMessage:true,type,...extra},"*");
+const secure=location.protocol==="https:";
+const cookieName=secure?"__Host-clipper_login":"clipper_login";
+function read(name){const item=document.cookie.split(";").map(x=>x.trim()).find(x=>x.startsWith(name+"="));return item?decodeURIComponent(item.slice(name.length+1)):null;}
+let lastResult="";
+window.addEventListener("message",event=>{
+  if(event.source!==window.parent || event.data.type!=="streamlit:render")return;
+  const command=event.data.args.command;
+  let result={ready:true,nonce:command?.nonce||null,write_ok:true};
+  try{
+    if(command){
+      const token=command.token||"";
+      if(token && !/^[A-Za-z0-9_-]{43}$/.test(token))throw Error("invalid token");
+      const age=token?2592000:0;
+      // Include an explicit 30-day Expires and Max-Age; no library's one-day default.
+      const expires=new Date(Date.now()+age*1000).toUTCString();
+      const flags="; Path=/; SameSite=Lax"+(secure?"; Secure":"");
+      document.cookie=cookieName+"="+encodeURIComponent(token)+"; Max-Age="+age+"; Expires="+expires+flags;
+      if(!token){for(const name of ["__Host-clipper_login","clipper_login"]){document.cookie=name+"=; Max-Age=0; Path=/; SameSite=Lax"+(secure?"; Secure":"");}}
+      result.write_ok=token?read(cookieName)===token:!read(cookieName);
+    }
+    result.token=read(cookieName)||read("__Host-clipper_login")||read("clipper_login")||null;
+  }catch(error){result.write_ok=false;result.token=null;result.error="browser_storage_unavailable";}
+  send("streamlit:setFrameHeight",{height:0});
+  const serialized=JSON.stringify(result);
+  if(serialized!==lastResult){lastResult=serialized;send("streamlit:setComponentValue",{value:result});}
+});
+send("streamlit:componentReady",{apiVersion:1});
+send("streamlit:setFrameHeight",{height:0});
+</script></body></html>
