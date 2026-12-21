@@ -70,7 +70,10 @@ def studio():
             else:
                 source=st.text_input("YouTube или запись Twitch",placeholder="https://www.youtube.com/watch?v=…").strip()
             st.caption("От 30 секунд до 35 минут · Только записи, на которые у тебя есть права")
-            if st.button("Создать клип →",type="primary",disabled=not source,use_container_width=True):
+            count=st.selectbox("Сколько клипов сделать?",list(range(1,1+(6 if active else limit-used))))
+            st.caption("Моменты не пересекаются. Если их меньше, получишь только найденные."+
+                       (" PRO: до 6 за раз." if active else " Один готовый клип = одна нарезка."))
+            if st.button("Начать нарезку →",type="primary",disabled=not source,use_container_width=True):
                 with TemporaryDirectory() as tmp:
                     folder=Path(tmp)
                     bar=st.progress(5,"Подготовка записи")
@@ -89,26 +92,40 @@ def studio():
                         words.extend((w.start,w.end,w.word.strip()) for w in seg.words or [] if w.word.strip())
                         bar.progress(min(74,12+int(62*seg.end/t)),"Распознаём речь")
                     bar.progress(76,"Ищем выразительный фрагмент")
-                    clips=select(candidates(words,t,levels(src)),1,"",lambda _:None)
+                    clips=select(candidates(words,t,levels(src)),count,"",lambda _:None)
                     if not clips:
                         raise ValueError("Не нашли речь. Попробуй другую запись.")
-                    bar.progress(88,"Добавляем субтитры")
-                    out=folder/"short.mp4"
-                    render(src,out,words,*clips[0],compact=True)
-                    data=out.read_bytes()
-                    if not data or not finish(url,name):
-                        raise ValueError("Клип не сохранён. Обнови страницу и проверь лимит.")
-                    st.session_state.result=(data,clips[0])
+                    results=[]
+                    for i,clip in enumerate(clips,1):
+                        bar.progress(80+int(19*(i-1)/len(clips)),f"Монтаж клипа {i} из {len(clips)}")
+                        out=folder/f"short_{i}.mp4"
+                        try:
+                            render(src,out,words,*clip,compact=True)
+                            data=out.read_bytes()
+                        except (OSError,subprocess.CalledProcessError):
+                            continue
+                        if not data:
+                            continue
+                        if not finish(url,name):
+                            break
+                        results.append((data,clip))
+                        st.session_state.batch=(count,results)
+                    if not results:
+                        raise ValueError("Нет готовых клипов. Проверь видео и остаток нарезок.")
                 st.rerun()
-    if "result" in st.session_state:
-        data,(a,b)=st.session_state.result
+    requested,ready=st.session_state.get("batch",(0,[]))
+    if ready:
+        st.subheader(f"Готово: {len(ready)} из {requested}")
+        if len(ready)<requested:
+            st.caption("Не все фрагменты удалось найти или собрать. Учтены только готовые клипы.")
+    for i,(data,(a,b)) in enumerate(ready,1):
         with st.container(border=True):
             video,info=st.columns([2,3])
             video.video(data)
-            info.subheader("Клип готов")
+            info.subheader(f"Клип №{i}")
             info.write(f"{b-a:.0f} секунд · 9:16 · MP4")
             info.caption(f"В оригинале: {int(a)//60}:{int(a)%60:02} — {int(b)//60}:{int(b)%60:02}")
-            info.download_button("Скачать MP4",data,"clipper.mp4","video/mp4",type="primary")
+            info.download_button("Скачать MP4",data,f"clipper_{i:02}.mp4","video/mp4",type="primary",key=f"download_{i}")
             info.caption("Скачай до выхода из аккаунта или обновления страницы.")
 try:
     studio()
