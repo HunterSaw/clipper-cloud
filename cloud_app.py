@@ -9,7 +9,8 @@ from engine import candidates, levels, render, select
 
 st.set_page_config(page_title="Clipper")
 st.title("Clipper — видео в Shorts")
-st.caption("Один клип из файла с речью: 30 секунд — 5 минут, до 80 МБ.")
+MAX_MINUTES = 35
+st.caption(f"Один клип из файла с речью: 30 секунд — {MAX_MINUTES} минут, до 80 МБ.")
 
 
 @st.cache_resource
@@ -27,8 +28,8 @@ if st.button("Нарезать", disabled=upload is None):
             duration = float(subprocess.check_output(
                 ["ffprobe", "-v", "error", "-show_entries", "format=duration",
                  "-of", "csv=p=0", str(src)], timeout=20))
-            if not math.isfinite(duration) or not 30 <= duration <= 300:
-                raise ValueError("Нужно видео длительностью от 30 секунд до 5 минут.")
+            if not math.isfinite(duration) or not 30 <= duration <= MAX_MINUTES * 60:
+                raise ValueError(f"Нужно видео длительностью от 30 секунд до {MAX_MINUTES} минут.")
             segments, _ = whisper().transcribe(str(src), word_timestamps=True, vad_filter=True)
             words = [(w.start, w.end, w.word.strip()) for seg in segments
                      for w in (seg.words or []) if w.word.strip()]
