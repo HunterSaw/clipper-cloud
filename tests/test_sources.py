@@ -51,10 +51,20 @@ def test_download_options_and_output(monkeypatch, tmp_path):
         assert opts["match_filter"]({"duration": 120, "is_live": True})
         assert opts["match_filter"]({"duration": float("nan")})
         assert opts["match_filter"]({})
+        assert opts["match_filter"]({"duration": 120}) is None
         (tmp_path / "record.mp4").write_bytes(b"video")
         return {"id": "123"}
     fake_downloader(monkeypatch, effect)
     assert source.download("youtu.be/dQw4w9WgXcQ", tmp_path).name == "record.mp4"
+
+
+def test_long_twitch_recording(monkeypatch, tmp_path):
+    def effect(opts):
+        opts["match_filter"]({"duration": 13342})
+        return {"id": "2964994500"}
+    fake_downloader(monkeypatch, effect)
+    with pytest.raises(ValueError, match="3:42:22.*60 минут"):
+        source.download("twitch.tv/videos/2964994500", tmp_path)
 
 
 def test_skipped_download(monkeypatch, tmp_path):

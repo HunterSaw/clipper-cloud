@@ -92,10 +92,19 @@ def download(url, folder, progress=None):
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         raise ValueError("На сервере не установлен FFmpeg. Обратитесь к администратору.")
 
+    rejected = None
     def check(info, *, incomplete=False):
+        nonlocal rejected
+        rejected = validate(info, incomplete=incomplete)
+        return rejected
+
+    def validate(info, *, incomplete=False):
         if info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming", "post_live"):
             return "Дождитесь окончания эфира и обработки записи площадкой."
         duration = info.get("duration")
+        if isinstance(duration, (int, float)) and math.isfinite(duration) and duration > MAX_DURATION:
+            t = int(duration)
+            return f"Длительность записи — {t//3600}:{t//60%60:02}:{t%60:02}. Лимит — 60 минут. Выберите более короткую запись."
         if not incomplete and (not isinstance(duration, (int, float)) or not math.isfinite(duration)
                                or not MIN_DURATION < duration <= MAX_DURATION):
             return "Нужна готовая запись длиннее 0 секунд и не более 60 минут."
@@ -127,6 +136,8 @@ def download(url, folder, progress=None):
     def fetch(opts):
         with YoutubeDL(opts) as dl:
             result = dl.extract_info(link, download=True)
+            if rejected:
+                raise ValueError(rejected)
             if result is None:
                 raise ValueError("Запись пропущена: нужна публичная обработанная запись до 60 минут и до 1 ГБ.")
     try:
