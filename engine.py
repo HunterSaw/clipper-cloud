@@ -30,7 +30,10 @@ def candidates(words, duration, loud, target_seconds=45):
         return [(0,duration,line,0)] if line else []
     starts = [w[0] for w in words]
     result = []
-    for t in sorted(set([*range(0, int(duration-30)+1, 15), max(0, duration-45)])):
+    # Add context before abrupt changes instead of sampling only at fixed intervals.
+    peaks = [max(0,i-6) for i in range(3,len(loud)-1)
+             if loud[i]>-35 and loud[i]-max(loud[i-3:i])>=8 and loud[i]>=loud[i+1]]
+    for t in sorted(set([*range(0, int(duration-30)+1, 15), max(0, duration-45), *peaks])):
         i = bisect_left(starts, t)
         if i == len(words):
             continue
@@ -71,9 +74,11 @@ def highlight(item):
     complete = line.endswith((".", "!", "?", "…"))
     expressive = min(3, line.count("!") + line.count("?"))
     variety = len(set(tokens)) / max(1, len(tokens))
+    reaction = any(x in line.casefold() for x in ("ха-ха", "хаха", "[смех]", "ахах", "ничего себе", "не может быть", "вот это", "ого!", "wow!", "[laughter]"))
     score = round(25*peak + 20*hook + 15*complete + 5*expressive +
                   15*min(1, pace/2.3) + 10*variety)
-    reasons = [label for ok, label in ((hook, "цепляющее начало"), (peak >= .45, "всплеск громкости"),
+    score = min(100, score + 12*reaction)
+    reasons = [label for ok, label in ((reaction, "яркая реакция в тексте"), (hook, "цепляющее начало"), (peak >= .45, "всплеск громкости"),
                (expressive, "эмоциональная речь"), (complete, "завершённая фраза"), (pace >= 2, "быстрая речь")) if ok]
     return score, ", ".join(reasons[:3]) or "плотность и разнообразие речи"
 
@@ -151,7 +156,7 @@ def srt(words, a, b):
     return "\n".join(lines)
 
 
-def render(src, dest, words, a, b, compact=False, ratio="9:16", captions=True):
+def render(src, dest, words, a, b, compact=False, ratio="9:16", captions=True, camera=None):
     if ratio not in ("9:16","1:1","16:9"):
         raise ValueError("Неподдерживаемый формат кадра.")
     width,height={"9:16":(1080,1920),"1:1":(1080,1080),"16:9":(1920,1080)}[ratio]
@@ -169,6 +174,11 @@ def render(src, dest, words, a, b, compact=False, ratio="9:16", captions=True):
     fg = (layers[1].filter("scale", width, height, force_original_aspect_ratio="decrease",
                            force_divisible_by=2).filter("setsar", 1))
     video = ffmpeg.overlay(bg, fg, x="(W-w)/2", y="(H-h)/2")
+    if camera and ratio=="9:16":
+        top=height*3//8
+        cam=(layers[2].filter("crop",*camera).filter("scale",width,top).filter("setsar",1))
+        video=ffmpeg.overlay(bg,fg,x="(W-w)/2",y=f"{top}+(H-{top}-h)/2")
+        video=ffmpeg.overlay(video,cam,x=0,y=0)
     if captions:
         video=video.filter("ass", "words.ass")
     out = ffmpeg.output(video, inp["a:0"], dest.name, vcodec="libx264", preset="veryfast",

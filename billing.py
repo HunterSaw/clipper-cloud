@@ -38,6 +38,8 @@ def check_xml(body,oid,amount=100):
 
 def setup(url):
     with db(url) as c:
+        import community
+        community.setup(c)
         c.execute("""CREATE TABLE IF NOT EXISTS studio_payments(
         pid text primary key, uname text not null, oid text unique not null,
         amount_rub integer not null, confirmed_at timestamptz default now())""")
@@ -67,7 +69,7 @@ def finish(url,name):
         check_access(c,name)
         return c.execute("""UPDATE clipper_accounts SET used=CASE WHEN until_at>now()
         THEN used ELSE used+1 END WHERE username=%s AND (until_at>now()
-        OR used<2+extra_clips+CASE WHEN EXISTS(SELECT FROM studio_bonus WHERE uname=username) THEN 1 ELSE 0 END)
+        OR used<(SELECT free FROM studio_limits WHERE id=1)+extra_clips+CASE WHEN EXISTS(SELECT FROM studio_bonus WHERE uname=username) THEN 1 ELSE 0 END)
         RETURNING used""",(name,)).fetchone()
 
 def telegram(url,name,s):

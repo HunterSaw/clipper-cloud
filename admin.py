@@ -123,7 +123,10 @@ def show_table(rows, key):
 def panel(url, name):
     require_access(url, name, admin=True)
     st.markdown("### Центр управления")
-    section = st.selectbox("Раздел управления", ["Обзор", "Пользователи", "Тарифы", "Платежи", "Задания", "Журнал", "Диагностика"])
+    section = st.selectbox("Раздел управления", ["Обзор", "Пользователи", "Тарифы", "Платежи", "Задания", "Журнал", "Диагностика", "Лимиты и промокоды"])
+    import community
+    if section == "Лимиты и промокоды":
+        return community.manage(url,name)
     if st.button("Обновить данные", key="admin_refresh"):
         st.rerun()
     if section == "Обзор":
@@ -131,12 +134,7 @@ def panel(url, name):
         for col, label, val in zip(st.columns(4), ("Пользователей", "Активных PRO", "Готовых клипов", "Выручка, ₽"), (stats["users"], stats["pro"], stats["clips"], stats["revenue"])):
             col.metric(label, val)
         st.write(f"Telegram подтверждён: {stats['linked']} · Заблокированы: {stats['blocked']}")
-        activity = report(url, name, "activity")
-        if activity:
-            import pandas as pd
-            st.bar_chart(pd.DataFrame(activity).set_index("day"), color="#b6f56b")
-        else:
-            st.info("Статистика появится после первых заданий.")
+        community.charts(url,name)
     elif section == "Пользователи":
         a, b = st.columns([3, 2])
         search = a.text_input("Поиск по логину", placeholder="Введите часть логина")

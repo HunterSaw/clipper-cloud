@@ -20,6 +20,8 @@ import jobs
 import admin
 import ui
 import plans
+import community
+from accounts import db
 
 st.set_page_config(page_title="Clipper · Creator Workspace", page_icon="✂", layout="wide")
 ui.style()
@@ -148,12 +150,14 @@ def auth_screen(url):
     legal()
 
 
-def process(url, name, source, mode, count, ratio, quality, captions, seconds, language, size, window=None):
+def process(url, name, source, mode, count, ratio, quality, captions, seconds, language, size, window=None, notify=False, camera=False):
+    with db(url) as conn:
+        free,batch,minutes,mb,_=community.limits(conn)
     used, active, until, bonus, extra = state(url, name)
     entitlement=plans.current(url,name)
-    if not isinstance(count,int) or not 1<=count<=entitlement['max_batch']:
+    if not isinstance(count,int) or not 1<=count<=(entitlement['max_batch'] if active else batch):
         raise ValueError('Число клипов превышает лимит тарифа.')
-    if not active and count > max(0, 2 + int(bonus) + extra - used):
+    if not active and count > max(0, free + int(bonus) + extra - used):
         raise ValueError("Лимит изменился. Выберите меньше клипов.")
     job_id = secrets.token_hex(16)
     if mode == "Файл":
@@ -174,8 +178,8 @@ def process(url, name, source, mode, count, ratio, quality, captions, seconds, l
             folder = Path(tmp)
             bar = st.progress(0, "Подготовка записи")
             if mode == "Файл":
-                if not 0<source.size <= MAX_BYTES:
-                    raise ValueError("Нужен непустой файл до 1 ГБ. Сожмите запись.")
+                if not 0<source.size <= mb*1024**2:
+                    raise ValueError(f"Нужен непустой файл до {mb} МБ.")
                 src = folder / ("input" + Path(source.name).suffix.lower())
                 src.write_bytes(source.getbuffer())
             else:
@@ -188,6 +192,8 @@ def process(url, name, source, mode, count, ratio, quality, captions, seconds, l
                         bar.progress(step, "Скачиваем запись")
                         last = step
                 if window and label.startswith("https://www.twitch.tv/videos/"):
+                    if window[1]>minutes*60:
+                        raise ValueError(f"Выберите участок до {minutes} мин.")
                     bar.progress(2, "Загружаем выбранный участок Twitch…")
                     src = download(source, folder, report, window=window)
                 else:
@@ -197,6 +203,8 @@ def process(url, name, source, mode, count, ratio, quality, captions, seconds, l
             if window and t <= window[1] + 2:
                 t = min(t, window[1])
             validate_duration(t)
+            if t>minutes*60 or src.stat().st_size>mb*1024**2:
+                raise ValueError(f"Лимит записи: {minutes} мин и {mb} МБ.")
             bar.progress(12, "Распознаём речь")
             segs, _ = model(size).transcribe(str(src), word_timestamps=True, vad_filter=True,
                                         beam_size=3 if size == "small" else 1,
@@ -224,17 +232,24 @@ def process(url, name, source, mode, count, ratio, quality, captions, seconds, l
             clips = select(pool, count, "", lambda _: None)
             if not clips:
                 raise ValueError("Не нашли речь. Попробуйте другую запись.")
+            render_started=monotonic()
             for i, clip in enumerate(clips, 1):
                 require_access(url, name)
-                bar.progress(80 + int(19 * (i - 1) / len(clips)), f"Собираем клип {i} из {len(clips)}")
+                eta=""
+                if i>1:
+                    left=round((monotonic()-render_started)/(i-1)*(len(clips)-i+1))
+                    eta=f" · осталось примерно {left//60}:{left%60:02}"
+                bar.progress(80 + int(19 * (i - 1) / len(clips)), f"Собираем клип {i} из {len(clips)}{eta}")
                 out = folder / f"short_{i}.mp4"
                 try:
                     from caption_edit import export
-                    render(src, out, words, *clip, compact=quality == "720p", ratio=ratio, captions=False)
+                    from montage import face
+                    box=face(src,*clip) if camera and ratio=="9:16" else None
+                    render(src, out, words, *clip, compact=quality == "720p", ratio=ratio, captions=False, **({"camera":box} if box else {}))
                     selected = [(a,b,w) for a,b,w in words if b>clip[0] and a<clip[1] and b>a]
                     offset = window[0] if window else 0
                     item = dict(clean=out.read_bytes(), start=clip[0]+offset, end=clip[1]+offset, ratio=ratio, rating=ratings.get(clip),
-                                quality=quality, captions=captions, uid=f"{job_id}_{i}",
+                                quality=quality, captions=captions, uid=f"{job_id}_{i}", camera=bool(box),
                                 timings=[(a-clip[0],b-clip[0]) for a,b,_ in selected])
                     export(item, "\n".join(" ".join(w.split()) for _,_,w in selected), 0.0)
                     data = item["data"]
@@ -257,6 +272,12 @@ def process(url, name, source, mode, count, ratio, quality, captions, seconds, l
             pass
         raise
     st.session_state.flash = f"Готово {len(results)} из {count}. Списаны только готовые клипы."
+    if notify:
+        try:
+            from tgcheck import call
+            call(st.secrets,"sendMessage",chat_id=require_access(url,name),text=f"Clipper: готово {len(results)} из {count}. Скачайте клипы в открытой вкладке студии.")
+        except (KeyError,ValueError,psycopg.Error):
+            st.session_state.flash+=" Уведомление Telegram не доставлено."
     st.rerun()
 
 
@@ -277,8 +298,14 @@ def results_view():
             video, info = st.columns([1, 2])
             video.video(clip["data"])
             if "timings" in clip:
-                with st.expander("Текст и оформление субтитров"):
+                with st.expander("Редактор клипа и субтитров"):
                     with st.form("edit_" + clip["uid"]):
+                        uid=clip["uid"]
+                        total=float(clip["end"]-clip["start"])
+                        bounds=st.slider("Границы в исходном клипе, сек",0.,total,clip.get("bounds",(0.,total)),step=.1,key="trim_"+uid) if total>.1 else (0.,total)
+                        cut=st.checkbox("Сократить тишину от 0,8 сек",value=clip.get("cut",False),key="cut_"+uid)
+                        fonts=["DejaVu Sans","DejaVu Serif","DejaVu Sans Mono"]
+                        font=st.selectbox("Шрифт",fonts,index=fonts.index(clip.get("font",fonts[0])),key="font_"+uid) if clip["captions"] else fonts[0]
                         text = st.text_area("Одна строка на метку времени. Не меняйте число строк.",
                                             clip["text"], height=240, key="words_"+clip["uid"])
                         offset = st.slider("Сдвиг, сек. Минус — раньше, плюс — позже", -3.0, 3.0,
@@ -289,11 +316,11 @@ def results_view():
                             sizes = ["Мелкий", "Средний", "Крупный"]
                             color = st.selectbox("Подсветка слова", colors, index=colors.index(clip["color"]), key="color_"+clip["uid"])
                             scale = st.selectbox("Размер текста", sizes, index=sizes.index(clip["scale"]), key="scale_"+clip["uid"])
-                        if st.form_submit_button("Обновить MP4 и SRT" if clip["captions"] else "Обновить SRT"):
+                        if st.form_submit_button("Применить без списания клипа"):
                             from caption_edit import export
                             try:
                                 with st.spinner("Обновляем субтитры…"):
-                                    export(clip, text, offset, **({"color":color, "scale":scale} if "color" in clip else {}))
+                                    export(clip,text,offset,color,scale,bounds,cut,font)
                             except ValueError as exc:
                                 st.error(str(exc))
                             except (OSError, subprocess.SubprocessError):
@@ -306,33 +333,39 @@ def results_view():
                 info.write(f"Оценка момента: {score}/100")
                 info.caption("Почему выбран: " + reasons)
             a, b = clip["start"], clip["end"]
-            info.write(f"{b - a:.0f} сек · {clip['ratio']} · {clip['quality']} · MP4")
+            info.write(f"{clip.get('duration',b-a):.1f} сек · {clip['ratio']} · {clip['quality']} · MP4")
+            if clip.get("camera"): info.caption("Автокадр · лицо над игрой")
+            lo,hi=clip.get("bounds",(0,b-a))
+            a,b=a+lo,a+hi
             info.caption(f"В оригинале: {int(a)//60}:{int(a)%60:02} — {int(b)//60}:{int(b)%60:02}")
             info.download_button("Скачать MP4", clip["data"], f"clipper_{i:02}.mp4", "video/mp4", type="primary", key=f"mp4_{i}")
             info.download_button("Субтитры SRT", clip["srt"], f"clipper_{i:02}.srt", "text/plain", key=f"srt_{i}")
 
 
-def editor(url, name, used, active, bonus, extra, batch_limit):
+def editor(url, name, used, active, bonus, extra, batch_limit, free, minutes, mb):
     st.markdown("### Новый клип")
     st.caption("01 Источник → 02 Настройки → 03 Готовые моменты")
-    remaining = max(0, 2 + int(bonus) + extra - used)
+    remaining = max(0, free + int(bonus) + extra - used)
     if not active and not remaining:
         st.info("Бесплатные клипы закончились. Откройте раздел «Тарифы и оплата».")
         results_view()
         return
     mode = st.radio("Источник", ["Файл", "Ссылка"], horizontal=True)
+    if mode=="Ссылка":
+        from montage import finder
+        finder()
     with st.form("clip_editor"):
         window = None
         if mode == "Файл":
-            source = st.file_uploader("Перетащите видео · до 1 ГБ", type=["mp4", "mov", "mkv", "webm", "ts", "m4v", "avi"])
+            source = st.file_uploader(f"Перетащите видео · до {mb} МБ", type=["mp4", "mov", "mkv", "webm", "ts", "m4v", "avi"])
         else:
-            source = st.text_input("Запись или клип Twitch", placeholder="twitch.tv/videos/… или clips.twitch.tv/…").strip()
+            source = st.text_input("Запись или клип Twitch", placeholder="twitch.tv/videos/… или clips.twitch.tv/…",key="vod_link").strip()
             st.caption("Для длинного стрима выберите участок. Например, 90 минут от начала — это 1:30:00. Публичные клипы загружаются целиком.")
             start = st.number_input("Начало участка, мин от начала стрима", min_value=0, value=0, step=1)
-            length = st.slider("Длительность участка, мин", 1, 60, 15)
+            length = st.slider("Длительность участка, мин", 1, minutes, min(minutes,15)) if minutes>1 else 1
             window = (start * 60, length * 60)
             st.caption("Если запись закончится раньше, обработаем оставшуюся часть.")
-        st.caption("Файл или участок записи со звуком · до 60 минут и 1 ГБ")
+        st.caption(f"Файл или участок со звуком · до {minutes} мин и {mb} МБ")
         a, b, c = st.columns(3)
         count = a.selectbox("Клипов за запуск", list(range(1, min(batch_limit, remaining if not active else batch_limit) + 1)))
         ratio = b.selectbox("Формат кадра", ["9:16", "1:1", "16:9"])
@@ -343,7 +376,9 @@ def editor(url, name, used, active, bonus, extra, batch_limit):
             size = st.selectbox("Распознавание речи", ["small", "tiny"],
                                 format_func=lambda x: "Точнее · Small (медленнее)" if x == "small" else "Быстро · Tiny")
             captions = st.checkbox("Встроить субтитры с подсветкой слов", value=True)
-            st.caption("Оригинальный кадр сохраняется целиком на размытом фоне. SRT доступны даже без встроенных субтитров.")
+            camera=st.checkbox("Автокадрирование 9:16 · лицо над игрой",help="Если постоянное лицо не найдено, сохранится исходная компоновка.")
+            notify=st.checkbox("Уведомить в Telegram о готовности")
+            st.caption("Оставьте вкладку открытой до завершения обработки.")
         consent = st.checkbox("У меня есть права на обработку этой записи")
         submitted = st.form_submit_button("Создать клипы →", type="primary", use_container_width=True)
     if submitted:
@@ -354,7 +389,7 @@ def editor(url, name, used, active, bonus, extra, batch_limit):
         else:
             try:
                 with st.spinner("Проверяем запись и лимит клипов…"):
-                    process(url, name, source, mode, count, ratio, quality, captions, seconds, language, size, window)
+                    process(url, name, source, mode, count, ratio, quality, captions, seconds, language, size, window, notify, camera)
             except ValueError as exc:
                 st.error(str(exc))
                 if getattr(exc, "code", None):
@@ -367,6 +402,7 @@ def profile(url, name, active, until, bonus):
     require_access(url, name)
     st.markdown("### Профиль и безопасность")
     st.success(f"Telegram подтверждён · аккаунт {name}")
+    community.profile(url,name)
     if active:
         ent=plans.current(url,name)
         st.info(f"{ent['name']} действует до {until:%d.%m.%Y %H:%M %Z}. До {ent['max_batch']} клипов за запуск.")
@@ -387,13 +423,15 @@ def studio():
         st.error("Доступ закрыт. Для запуска администратор должен добавить DATABASE_URL, BOT_NAME и BOT_TOKEN в Secrets.")
         legal()
         return
-    if ss.get('schema_version')!=2:
+    if ss.get('schema_version')!=3:
         prepare(url)
         setup(url)
         prepare_tg(url)
         jobs.prepare_jobs(url)
         admin.prepare_admin(url)
-        ss.schema_version = 2
+        with db(url) as conn:
+            community.setup(conn)
+        ss.schema_version = 3
     # A browser acknowledgement prevents reruns from discarding a cookie write.
     feedback=browser_session(ss.get('cookie_write')) or {}
     command=ss.get('cookie_write')
@@ -445,8 +483,8 @@ def studio():
         auth_screen(url)
         return
     name = ss.user
-    from accounts import db
     with db(url) as conn:
+        free,batch,minutes,mb,_=community.limits(conn)
         row = conn.execute("""SELECT a.used, coalesce(a.until_at>now(),false), a.until_at,
             EXISTS(SELECT FROM studio_bonus WHERE uname=a.username), a.extra_clips,
             EXISTS(SELECT FROM studio_owners WHERE uname=a.username), p.name, a.plan_batch
@@ -486,13 +524,13 @@ def studio():
         return
     ui.welcome(name)
     if page == "Студия":
-        remaining = max(0, 2 + int(bonus) + extra - used)
+        remaining = max(0, free + int(bonus) + extra - used)
         a, b, c = st.columns(3)
         a.metric("Доступно клипов", "Безлимит" if active else remaining)
         b.metric("Тариф", entitlement['name'])
         c.metric("Telegram", "Подтверждён")
         st.write("")
-        editor(url, name, used, active, bonus, extra, batch_limit if active else 3)
+        editor(url, name, used, active, bonus, extra, batch_limit if active else batch,free,minutes,mb)
     elif page == "История":
         rows = jobs.history(url, name)
         st.markdown("### История заданий")

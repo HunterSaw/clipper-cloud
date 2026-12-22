@@ -62,12 +62,12 @@ def test_submit_link(monkeypatch, database):
     monkeypatch.setattr(source, "download", download)
     at = app(monkeypatch, database, "member")
     next(r for r in at.radio if r.label == "Источник").set_value("Ссылка").run()
-    at.text_input[0].set_value("youtu.be/dQw4w9WgXcQ")
+    at.text_input(key="vod_link").set_value("youtu.be/dQw4w9WgXcQ")
     next(c for c in at.checkbox if "права" in c.label).check()
     next(b for b in at.button if "Создать клипы" in b.label).click().run()
     assert not at.exception and not calls
     assert any("временно отключены" in e.value for e in at.error)
-    at.text_input[0].set_value("twitch.tv/videos/123456")
+    at.text_input(key="vod_link").set_value("twitch.tv/videos/123456")
     next(b for b in at.button if "Создать клипы" in b.label).click().run()
     assert not at.exception and calls == ["twitch.tv/videos/123456"]
     assert any("SOURCE_HTTP_403" in c.value for c in at.caption)
@@ -77,7 +77,7 @@ def test_admin_sections(monkeypatch,database):
     at=app(monkeypatch,database,"owner")
     next(r for r in at.radio if r.label=="Навигация").set_value("Админ-панель").run()
     assert not at.exception and not at.error
-    for section in ("Пользователи","Тарифы","Платежи","Задания","Журнал","Диагностика"):
+    for section in ("Пользователи","Тарифы","Платежи","Задания","Журнал","Диагностика","Лимиты и промокоды"):
         next(r for r in at.selectbox if r.label=="Раздел управления").set_value(section).run()
         assert not at.exception and not at.error,section
     at.button(key="admin_shortcut").click().run()
