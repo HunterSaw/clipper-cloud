@@ -8,7 +8,14 @@ def style():
     :root{--lime:#b6f56b;--panel:#161a20;--muted:#9ba5b5}
     .stApp{background:#0e1116;color:#edf0f5;font-family:Manrope, sans-serif}
     header[data-testid="stHeader"]{background:transparent}
-    #MainMenu,.stDeployButton,[data-testid="stToolbar"],[data-testid="stDecoration"]{display:none}
+    #MainMenu,.stDeployButton,[data-testid="stDecoration"]{display:none}
+    @media(max-width:800px){
+      .stApp input,.stApp textarea{font-size:16px!important}
+      .stApp button,[data-testid="stSelectbox"] [data-baseweb="select"]>div{min-height:44px}
+      .stApp .block-container{padding-top:4.2rem;padding-bottom:calc(4rem + env(safe-area-inset-bottom))}
+      .stApp .brand{margin-bottom:0}
+      .stApp [data-testid="stForm"]{padding:14px}
+    }
     .block-container{max-width:1240px;padding-top:2.2rem;padding-bottom:4rem}
     [data-testid="stSidebar"]{background:#12161c;border-right:1px solid #272d35}
     h1,h2,h3,h4{font-family:Manrope,sans-serif!important;letter-spacing:-.04em}

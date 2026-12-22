@@ -40,6 +40,7 @@ def test_member_studio(monkeypatch,database):
     assert at.get("file_uploader")
     nav=next(r for r in at.radio if r.label=="Навигация")
     assert "Админ-панель" not in nav.options
+    assert not any(b.label=="Админ-панель" for b in at.button)
     nav.set_value("История").run()
     assert not at.exception
     nav=next(r for r in at.radio if r.label=="Навигация")
@@ -55,5 +56,9 @@ def test_admin_sections(monkeypatch,database):
     next(r for r in at.radio if r.label=="Навигация").set_value("Админ-панель").run()
     assert not at.exception and not at.error
     for section in ("Пользователи","Тарифы","Платежи","Задания","Журнал","Диагностика"):
-        next(r for r in at.radio if r.label=="Раздел управления").set_value(section).run()
+        next(r for r in at.selectbox if r.label=="Раздел управления").set_value(section).run()
         assert not at.exception and not at.error,section
+    at.button(key="admin_shortcut").click().run()
+    assert at.get("file_uploader")
+    at.button(key="admin_shortcut").click().run()
+    assert any(s.label=="Раздел управления" for s in at.selectbox)

@@ -123,14 +123,13 @@ def show_table(rows, key):
 def panel(url, name):
     require_access(url, name, admin=True)
     st.markdown("### Центр управления")
-    st.caption("Пользователи, доступ и работа студии — под контролем. Действия сохраняются в журнале.")
-    stats = report(url, name, "stats")
-    for col, label, val in zip(st.columns(4), ("Пользователей", "Активных PRO", "Готовых клипов", "Выручка, ₽"), (stats["users"], stats["pro"], stats["clips"], stats["revenue"])):
-        col.metric(label, val)
-    section = st.radio("Раздел управления", ["Обзор", "Пользователи", "Тарифы", "Платежи", "Задания", "Журнал", "Диагностика"], horizontal=True, label_visibility="collapsed")
+    section = st.selectbox("Раздел управления", ["Обзор", "Пользователи", "Тарифы", "Платежи", "Задания", "Журнал", "Диагностика"])
     if st.button("Обновить данные", key="admin_refresh"):
         st.rerun()
     if section == "Обзор":
+        stats = report(url, name, "stats")
+        for col, label, val in zip(st.columns(4), ("Пользователей", "Активных PRO", "Готовых клипов", "Выручка, ₽"), (stats["users"], stats["pro"], stats["clips"], stats["revenue"])):
+            col.metric(label, val)
         st.write(f"Telegram подтверждён: {stats['linked']} · Заблокированы: {stats['blocked']}")
         activity = report(url, name, "activity")
         if activity:
@@ -143,7 +142,8 @@ def panel(url, name):
         search = a.text_input("Поиск по логину", placeholder="Введите часть логина")
         filt = b.selectbox("Фильтр", ["Все", "PRO", "Заблокированы", "Без Telegram"])
         rows = report(url, name, "users", search, filt)
-        show_table(rows, "users")
+        with st.expander(f"Таблица пользователей и CSV · {len(rows)}"):
+            show_table(rows, "users")
         if not rows:
             return
         with st.container(border=True):

@@ -362,11 +362,20 @@ def studio():
     used, active, until, bonus, extra = state(url, name)
     entitlement=plans.current(url,name)
     is_admin = owner(url, name)
+    sections = ["Студия", "История", "Тарифы и оплата", "Профиль"] + (["Админ-панель"] if is_admin else [])
+    if ss.get("workspace_page") not in sections:
+        ss.workspace_page = "Студия"
+    if is_admin:
+        # The sidebar is collapsed by default on narrow screens.
+        in_panel = ss.workspace_page == "Админ-панель"
+        st.button("← Вернуться в студию" if in_panel else "Админ-панель",
+                  key="admin_shortcut", type="secondary" if in_panel else "primary",
+                  use_container_width=True, on_click=ss.update,
+                  args=({"workspace_page": "Студия" if in_panel else "Админ-панель"},))
     with st.sidebar:
         st.markdown("## ✂ clipper")
         st.caption("CREATOR WORKSPACE")
-        sections = ["Студия", "История", "Тарифы и оплата", "Профиль"] + (["Админ-панель"] if is_admin else [])
-        page = st.radio("Навигация", sections, label_visibility="collapsed")
+        page = st.radio("Навигация", sections, key="workspace_page", label_visibility="collapsed")
         st.divider()
         st.write(name)
         st.caption("● Telegram подтверждён")
