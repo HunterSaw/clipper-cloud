@@ -3,7 +3,7 @@ import streamlit as st
 
 
 def style():
-    st.markdown('''<style>
+    st.html('''<style>
     @import url('https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap');
     :root{--lime:#b6f56b;--panel:#161a20;--muted:#9ba5b5}
     .stApp{background:#0e1116;color:#edf0f5;font-family:Manrope, sans-serif}
@@ -46,24 +46,24 @@ def style():
     [data-testid="stTabs"] button{padding:10px 14px}
     .footer{border-top:1px solid #2b3038;padding-top:20px;color:#83909f;font-size:11px;display:flex;justify-content:space-between;margin-top:32px}
     @media(max-width:700px){.hero{padding:25px}.hero h1{max-width:100%}.hero p{max-width:100%}.hero .visual{display:none}.brand .badge{font-size:8px}.block-container{padding-inline:18px}.welcome{padding:20px}.footer{display:block}}
-    </style>''', unsafe_allow_html=True)
+    </style>''')
 
 
 def brand():
-    st.markdown('<div class="brand"><span class="mark">✂</span> clipper<span class="badge">CREATOR WORKSPACE</span></div>', unsafe_allow_html=True)
+    st.html('<div class="brand"><span class="mark">✂</span> clipper<span class="badge">CREATOR WORKSPACE</span></div>')
 
 
 def hero():
-    st.markdown('''<div class="hero"><div class="eyebrow">Меньше монтажа. Больше контента.</div>
+    st.html('''<div class="hero"><div class="eyebrow">Меньше монтажа. Больше контента.</div>
     <h1>Длинная запись.<br><span>Короткий путь в рекомендации.</span></h1>
     <p>Превратите видео и стримы в вертикальные клипы. Яркие моменты, чистый звук и субтитры с подсветкой — в одной студии.</p>
-    <div class="visual">▶<small>9 : 16</small></div></div>''', unsafe_allow_html=True)
+    <div class="visual">▶<small>9 : 16</small></div></div>''')
 
 
 def welcome(name):
-    st.markdown(f'<div class="welcome"><div class="eyebrow">Ваша студия готова</div><h2>Создавайте, {escape(name)}.</h2><p>Загрузите запись. Найдите момент. Опубликуйте клип.</p></div>', unsafe_allow_html=True)
+    st.html(f'<div class="welcome"><div class="eyebrow">Ваша студия готова</div><h2>Создавайте, {escape(name)}.</h2><p>Загрузите запись. Найдите момент. Опубликуйте клип.</p></div>')
 
 
 def features():
     for n, title, text in [("01", "Любимый источник", "Файл, YouTube или публичная запись Twitch."), ("02", "Моменты без повторов", "Автоматический выбор непересекающихся фрагментов."), ("03", "Ваш стиль", "Формат, качество и субтитры под вашу площадку.")]:
-        st.markdown(f'<div class="feature"><span class="num">{n}</span><div><strong>{title}</strong><p>{text}</p></div></div>', unsafe_allow_html=True)
+        st.html(f'<div class="feature"><span class="num">{n}</span><div><strong>{title}</strong><p>{text}</p></div></div>')

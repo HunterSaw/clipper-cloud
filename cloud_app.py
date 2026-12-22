@@ -460,4 +460,4 @@ except Exception as exc:
     logging.error("Unexpected application failure; reference=%s type=%s frames=%s", error_id,type(exc).__name__,frames)
     st.error(f"Обработка остановилась. Попробуйте короткий MP4 со звуком. Код для поддержки: {error_id}.")
 
-st.markdown('<div class="footer"><span>clipper · Creator Workspace</span><span>Создано для ваших лучших моментов.</span></div>', unsafe_allow_html=True)
+st.html('<div class="footer"><span>clipper · Creator Workspace</span><span>Создано для ваших лучших моментов.</span></div>')
