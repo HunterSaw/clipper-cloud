@@ -124,11 +124,28 @@ def download(url, folder, progress=None):
                    progress_hooks=[guard], socket_timeout=20, retries=3, fragment_retries=3,
                    extractor_retries=3, concurrent_fragment_downloads=1,
                    js_runtimes=runtimes, quiet=True, noprogress=True)
-    try:
-        with YoutubeDL(options) as dl:
+    def fetch(opts):
+        with YoutubeDL(opts) as dl:
             result = dl.extract_info(link, download=True)
             if result is None:
                 raise ValueError("Запись пропущена: нужна публичная обработанная запись до 60 минут и до 500 МБ.")
+    try:
+        try:
+            fetch(options)
+        except DownloadError as first:
+            if "unable to download video data: http error 403" not in str(first).lower():
+                raise
+            # Isolate the alternative from incomplete streams; keep the shared size budget.
+            alternate = folder / "combined"
+            alternate.mkdir()
+            try:
+                fetch(dict(options, format="b[height<=720]",
+                           outtmpl=str(alternate / "record.%(ext)s")))
+            except DownloadError as retry:
+                if "requested format is not available" in str(retry).lower():
+                    raise first
+                raise
+            folder = alternate
     except DownloadError as exc:
         reason = str(exc).lower()
         code = "SOURCE_DOWNLOAD_FAILED"

@@ -96,6 +96,21 @@ def test_source_error_codes(monkeypatch, tmp_path, error, code):
     assert caught.value.code == code
 
 
+def test_media_403_combined_fallback(monkeypatch, tmp_path):
+    calls = []
+    def effect(opts):
+        calls.append(opts["format"])
+        if len(calls) == 1:
+            (tmp_path / "record.f1.mp4").write_bytes(b"partial")
+            raise DownloadError("ERROR: unable to download video data: HTTP Error 403: Forbidden")
+        assert opts["format"] == "b[height<=720]"
+        Path(opts["outtmpl"] % {"ext": "mp4"}).write_bytes(b"combined")
+        return {"id": "ok"}
+    fake_downloader(monkeypatch, effect)
+    assert source.download("youtu.be/dQw4w9WgXcQ", tmp_path).read_bytes() == b"combined"
+    assert len(calls) == 2
+
+
 def test_missing_runtime(monkeypatch, tmp_path):
     monkeypatch.setattr(source.shutil, "which", lambda name: "/bin/" + name if name in ("ffmpeg", "ffprobe") else None)
     with pytest.raises(source.SourceDownloadError) as caught:
