@@ -45,10 +45,10 @@ def legal():
                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
 
 
-@st.cache_resource
-def model():
+@st.cache_resource(max_entries=1)
+def model(size):
     from faster_whisper import WhisperModel
-    return WhisperModel("tiny", device="cpu", compute_type="int8", cpu_threads=2)
+    return WhisperModel(size, device="cpu", compute_type="int8", cpu_threads=2)
 
 
 def logout(url):
@@ -148,7 +148,7 @@ def auth_screen(url):
     legal()
 
 
-def process(url, name, source, mode, count, ratio, quality, captions, seconds, language):
+def process(url, name, source, mode, count, ratio, quality, captions, seconds, language, size):
     used, active, until, bonus, extra = state(url, name)
     entitlement=plans.current(url,name)
     if not isinstance(count,int) or not 1<=count<=entitlement['max_batch']:
@@ -183,7 +183,8 @@ def process(url, name, source, mode, count, ratio, quality, captions, seconds, l
             t = inspect_video(src)
             validate_duration(t)
             bar.progress(12, "Распознаём речь")
-            segs, _ = model().transcribe(str(src), word_timestamps=True, vad_filter=True, beam_size=1,
+            segs, _ = model(size).transcribe(str(src), word_timestamps=True, vad_filter=True,
+                                        beam_size=3 if size == "small" else 1,
                                         language={"Авто": None, "Русский": "ru", "English": "en"}[language])
             words = []
             for seg in segs:
@@ -199,15 +200,20 @@ def process(url, name, source, mode, count, ratio, quality, captions, seconds, l
                 bar.progress(80 + int(19 * (i - 1) / len(clips)), f"Собираем клип {i} из {len(clips)}")
                 out = folder / f"short_{i}.mp4"
                 try:
-                    render(src, out, words, *clip, compact=quality == "720p", ratio=ratio, captions=captions)
-                    data = out.read_bytes()
+                    from caption_edit import export
+                    render(src, out, words, *clip, compact=quality == "720p", ratio=ratio, captions=False)
+                    selected = [(a,b,w) for a,b,w in words if b>clip[0] and a<clip[1] and b>a]
+                    item = dict(clean=out.read_bytes(), start=clip[0], end=clip[1], ratio=ratio,
+                                quality=quality, captions=captions, uid=f"{job_id}_{i}",
+                                timings=[(a-clip[0],b-clip[0]) for a,b,_ in selected])
+                    export(item, "\n".join(" ".join(w.split()) for _,_,w in selected), 0.0)
+                    data = item["data"]
                 except (OSError, subprocess.SubprocessError):
                     logging.warning("Rendering failed for job %s clip %s", job_id, i)
                     continue
                 if not data or not finish(url, name):
                     break
-                results.append({"data": data, "start": clip[0], "end": clip[1], "srt": srt(words, *clip),
-                                "ratio": ratio, "quality": quality})
+                results.append(item)
                 meta.append({"start": clip[0], "end": clip[1], "ratio": ratio, "quality": quality})
                 st.session_state.batch = (count, results)
             if not results:
@@ -240,6 +246,24 @@ def results_view():
         with st.container(border=True):
             video, info = st.columns([1, 2])
             video.video(clip["data"])
+            if "timings" in clip:
+                with st.expander("Исправить субтитры"):
+                    with st.form("edit_" + clip["uid"]):
+                        text = st.text_area("Одна строка на метку времени. Не меняйте число строк.",
+                                            clip["text"], height=240, key="words_"+clip["uid"])
+                        offset = st.slider("Сдвиг, сек. Минус — раньше, плюс — позже", -3.0, 3.0,
+                                           clip["offset"], 0.1, key="shift_"+clip["uid"])
+                        if st.form_submit_button("Обновить MP4 и SRT" if clip["captions"] else "Обновить SRT"):
+                            from caption_edit import export
+                            try:
+                                with st.spinner("Обновляем субтитры…"):
+                                    export(clip, text, offset)
+                            except ValueError as exc:
+                                st.error(str(exc))
+                            except (OSError, subprocess.SubprocessError):
+                                st.error("Не удалось обновить видео. Прежняя версия сохранена.")
+                            else:
+                                st.rerun()
             info.subheader(f"Клип {i:02}")
             a, b = clip["start"], clip["end"]
             info.write(f"{b - a:.0f} сек · {clip['ratio']} · {clip['quality']} · MP4")
@@ -269,7 +293,9 @@ def editor(url, name, used, active, bonus, extra, batch_limit):
         quality = c.selectbox("Качество", ["720p", "1080p"])
         with st.expander("Дополнительные настройки"):
             seconds = st.select_slider("Желаемая длина клипа", [30, 45, 60], value=45)
-            language = st.selectbox("Язык речи", ["Авто", "Русский", "English"])
+            language = st.selectbox("Язык речи", ["Русский", "Авто", "English"])
+            size = st.selectbox("Распознавание речи", ["small", "tiny"],
+                                format_func=lambda x: "Точнее · Small (медленнее)" if x == "small" else "Быстро · Tiny")
             captions = st.checkbox("Встроить субтитры с подсветкой слов", value=True)
             st.caption("Оригинальный кадр сохраняется целиком на размытом фоне. SRT доступны даже без встроенных субтитров.")
         consent = st.checkbox("У меня есть права на обработку этой записи")
@@ -282,7 +308,7 @@ def editor(url, name, used, active, bonus, extra, batch_limit):
         else:
             try:
                 with st.spinner("Проверяем запись и лимит клипов…"):
-                    process(url, name, source, mode, count, ratio, quality, captions, seconds, language)
+                    process(url, name, source, mode, count, ratio, quality, captions, seconds, language, size)
             except ValueError as exc:
                 st.error(str(exc))
                 if getattr(exc, "code", None):
