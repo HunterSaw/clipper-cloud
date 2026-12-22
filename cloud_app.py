@@ -156,7 +156,15 @@ def process(url, name, source, mode, count, ratio, quality, captions, seconds, l
     if not active and count > max(0, 2 + int(bonus) + extra - used):
         raise ValueError("Лимит изменился. Выберите меньше клипов.")
     job_id = secrets.token_hex(16)
-    label = source.name if mode == "Файл" else canonical(source)
+    if mode == "Файл":
+        label = source.name
+    else:
+        try:
+            label = canonical(source)
+        except ValueError:
+            raise ValueError("Вставьте ссылку на запись или публичный клип Twitch.") from None
+        if not label.startswith(("https://www.twitch.tv/", "https://clips.twitch.tv/")):
+            raise ValueError("Ссылки YouTube временно отключены. Выберите Twitch или загрузите файл.")
     jobs.begin(url, name, job_id, label, count)
     results = []
     meta = []
@@ -285,7 +293,7 @@ def editor(url, name, used, active, bonus, extra, batch_limit):
         if mode == "Файл":
             source = st.file_uploader("Перетащите видео · до 500 МБ", type=["mp4", "mov", "mkv", "webm", "ts", "m4v", "avi"])
         else:
-            source = st.text_input("YouTube / Twitch", placeholder="youtu.be/… или twitch.tv/videos/…").strip()
+            source = st.text_input("Запись или клип Twitch", placeholder="twitch.tv/videos/… или clips.twitch.tv/…").strip()
         st.caption("Готовая запись со звуком · длиннее 0 секунд и до 60 минут включительно · файл или ссылка до 500 МБ")
         a, b, c = st.columns(3)
         count = a.selectbox("Клипов за запуск", list(range(1, min(batch_limit, remaining if not active else batch_limit) + 1)))

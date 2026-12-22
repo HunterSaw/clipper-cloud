@@ -64,7 +64,11 @@ def test_submit_link(monkeypatch, database):
     at.text_input[0].set_value("youtu.be/dQw4w9WgXcQ")
     next(c for c in at.checkbox if "права" in c.label).check()
     next(b for b in at.button if "Создать клипы" in b.label).click().run()
-    assert not at.exception and calls == ["youtu.be/dQw4w9WgXcQ"]
+    assert not at.exception and not calls
+    assert any("временно отключены" in e.value for e in at.error)
+    at.text_input[0].set_value("twitch.tv/videos/123456")
+    next(b for b in at.button if "Создать клипы" in b.label).click().run()
+    assert not at.exception and calls == ["twitch.tv/videos/123456"]
     assert any("SOURCE_HTTP_403" in c.value for c in at.caption)
 
 
