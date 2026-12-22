@@ -14,6 +14,15 @@ def test_srt_and_ass_safety():
     assert text.count("-->")==3
 
 
+def test_highlight_priority():
+    from engine import highlight
+    plain = (0, 40, "слово " * 40, 0)
+    vivid = (5, 45, "Как это получилось? Вот это да!", .9)
+    assert highlight(plain)[0] < highlight(vivid)[0] <= 100
+    assert "громкости" in highlight(vivid)[1]
+    assert select([plain, vivid], 1, "", lambda _: None) == [(5,45)]
+
+
 def test_nonoverlapping_selection():
     words=[(i,i+.8,"test!") for i in range(120)]
     clips=select(candidates(words,120,[-40]*120,30),3,"",lambda _:None)

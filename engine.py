@@ -62,6 +62,22 @@ def rate(batch, model):
     return [max(0, min(100, int(scores[str(i)]))) for i in range(len(batch))]
 
 
+def highlight(item):
+    a, b, line, peak = item
+    tokens = line.lower().split()
+    pace = len(tokens) / max(1, b-a)
+    opening = " ".join(tokens[:9])
+    hook = any(c in opening for c in "!?") or opening.startswith(("как ", "почему ", "смотри ", "представь "))
+    complete = line.endswith((".", "!", "?", "…"))
+    expressive = min(3, line.count("!") + line.count("?"))
+    variety = len(set(tokens)) / max(1, len(tokens))
+    score = round(25*peak + 20*hook + 15*complete + 5*expressive +
+                  15*min(1, pace/2.3) + 10*variety)
+    reasons = [label for ok, label in ((hook, "цепляющее начало"), (peak >= .45, "всплеск громкости"),
+               (expressive, "эмоциональная речь"), (complete, "завершённая фраза"), (pace >= 2, "быстрая речь")) if ok]
+    return score, ", ".join(reasons[:3]) or "плотность и разнообразие речи"
+
+
 def select(items, n, model, status):
     ranked = []
     for i in range(0, len(items), 6):
@@ -70,9 +86,8 @@ def select(items, n, model, status):
             status(f"Ollama: {i+1}–{i+len(batch)} из {len(items)}")
             scores = rate(batch, model)
         else:
-            scores = [min(50, len(c[2])/12)+min(30, 5*(c[2].count("!")+c[2].count("?")))
-                      for c in batch]
-        ranked.extend((s+15*c[3], c[0], c[1]) for s, c in zip(scores, batch))
+            scores = [highlight(c)[0] for c in batch]
+        ranked.extend((s+(15*c[3] if model else 0), c[0], c[1]) for s, c in zip(scores, batch))
     chosen = []
     for _, a, b in sorted(ranked, reverse=True):
         if all(a >= y or b <= x for x, y in chosen):

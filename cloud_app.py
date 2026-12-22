@@ -202,12 +202,26 @@ def process(url, name, source, mode, count, ratio, quality, captions, seconds, l
                                         beam_size=3 if size == "small" else 1,
                                         language={"Авто": None, "Русский": "ru", "English": "en"}[language])
             words = []
+            from time import monotonic
+            started = monotonic()
+            last_percent = -1
             for seg in segs:
                 words.extend((w.start, w.end, w.word.strip()) for w in seg.words or [] if w.word.strip())
-                bar.progress(min(74, 12 + int(62 * seg.end / t)), "Распознаём речь")
+                percent = min(100, int(100 * seg.end / t))
+                if percent > last_percent:
+                    last_percent = percent
+                    elapsed = monotonic() - started
+                    eta = ""
+                    if 5 <= percent < 100 and elapsed > 3:
+                        left = round(elapsed * (t-seg.end) / seg.end)
+                        eta = f" · осталось примерно {left//60}:{left%60:02} до конца распознавания"
+                    bar.progress(12 + int(.62 * percent), f"Распознаём речь: {percent}%{eta}")
             require_access(url, name)
             bar.progress(76, "Ищем яркие моменты")
-            clips = select(candidates(words, t, levels(src), seconds), count, "", lambda _: None)
+            import engine
+            pool = candidates(words, t, levels(src), seconds)
+            ratings = {(c[0], c[1]): engine.highlight(c) for c in pool} if hasattr(engine, "highlight") else {}
+            clips = select(pool, count, "", lambda _: None)
             if not clips:
                 raise ValueError("Не нашли речь. Попробуйте другую запись.")
             for i, clip in enumerate(clips, 1):
@@ -219,7 +233,7 @@ def process(url, name, source, mode, count, ratio, quality, captions, seconds, l
                     render(src, out, words, *clip, compact=quality == "720p", ratio=ratio, captions=False)
                     selected = [(a,b,w) for a,b,w in words if b>clip[0] and a<clip[1] and b>a]
                     offset = window[0] if window else 0
-                    item = dict(clean=out.read_bytes(), start=clip[0]+offset, end=clip[1]+offset, ratio=ratio,
+                    item = dict(clean=out.read_bytes(), start=clip[0]+offset, end=clip[1]+offset, ratio=ratio, rating=ratings.get(clip),
                                 quality=quality, captions=captions, uid=f"{job_id}_{i}",
                                 timings=[(a-clip[0],b-clip[0]) for a,b,_ in selected])
                     export(item, "\n".join(" ".join(w.split()) for _,_,w in selected), 0.0)
@@ -263,17 +277,23 @@ def results_view():
             video, info = st.columns([1, 2])
             video.video(clip["data"])
             if "timings" in clip:
-                with st.expander("Исправить субтитры"):
+                with st.expander("Текст и оформление субтитров"):
                     with st.form("edit_" + clip["uid"]):
                         text = st.text_area("Одна строка на метку времени. Не меняйте число строк.",
                                             clip["text"], height=240, key="words_"+clip["uid"])
                         offset = st.slider("Сдвиг, сек. Минус — раньше, плюс — позже", -3.0, 3.0,
                                            clip["offset"], 0.1, key="shift_"+clip["uid"])
+                        color, scale = "Жёлтый", "Средний"
+                        if clip["captions"] and "color" in clip:
+                            colors = ["Жёлтый", "Лайм", "Голубой", "Розовый"]
+                            sizes = ["Мелкий", "Средний", "Крупный"]
+                            color = st.selectbox("Подсветка слова", colors, index=colors.index(clip["color"]), key="color_"+clip["uid"])
+                            scale = st.selectbox("Размер текста", sizes, index=sizes.index(clip["scale"]), key="scale_"+clip["uid"])
                         if st.form_submit_button("Обновить MP4 и SRT" if clip["captions"] else "Обновить SRT"):
                             from caption_edit import export
                             try:
                                 with st.spinner("Обновляем субтитры…"):
-                                    export(clip, text, offset)
+                                    export(clip, text, offset, **({"color":color, "scale":scale} if "color" in clip else {}))
                             except ValueError as exc:
                                 st.error(str(exc))
                             except (OSError, subprocess.SubprocessError):
@@ -281,6 +301,10 @@ def results_view():
                             else:
                                 st.rerun()
             info.subheader(f"Клип {i:02}")
+            if clip.get("rating"):
+                score, reasons = clip["rating"]
+                info.write(f"Оценка момента: {score}/100")
+                info.caption("Почему выбран: " + reasons)
             a, b = clip["start"], clip["end"]
             info.write(f"{b - a:.0f} сек · {clip['ratio']} · {clip['quality']} · MP4")
             info.caption(f"В оригинале: {int(a)//60}:{int(a)%60:02} — {int(b)//60}:{int(b)%60:02}")
