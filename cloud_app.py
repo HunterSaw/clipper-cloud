@@ -149,7 +149,6 @@ def auth_screen(url):
 
 
 def process(url, name, source, mode, count, ratio, quality, captions, seconds, language):
-    require_access(url, name)
     used, active, until, bonus, extra = state(url, name)
     entitlement=plans.current(url,name)
     if not isinstance(count,int) or not 1<=count<=entitlement['max_batch']:
@@ -172,11 +171,19 @@ def process(url, name, source, mode, count, ratio, quality, captions, seconds, l
                 src = folder / ("input" + Path(source.name).suffix.lower())
                 src.write_bytes(source.getbuffer())
             else:
-                src = download(source, folder, lambda p: bar.progress(int(10 * (p or 0)), "Скачиваем запись"))
+                bar.progress(1, "Проверяем доступ к видео на площадке…")
+                last = -1
+                def report(p):
+                    nonlocal last
+                    step = 2 + int(8 * (p or 0))
+                    if step > last:
+                        bar.progress(step, "Скачиваем запись")
+                        last = step
+                src = download(source, folder, report)
             t = inspect_video(src)
             validate_duration(t)
             bar.progress(12, "Распознаём речь")
-            segs, _ = model().transcribe(str(src), word_timestamps=True, vad_filter=True,
+            segs, _ = model().transcribe(str(src), word_timestamps=True, vad_filter=True, beam_size=1,
                                         language={"Авто": None, "Русский": "ru", "English": "en"}[language])
             words = []
             for seg in segs:
@@ -241,7 +248,7 @@ def results_view():
             info.download_button("Субтитры SRT", clip["srt"], f"clipper_{i:02}.srt", "text/plain", key=f"srt_{i}")
 
 
-def editor(url, name, used, active, bonus, extra):
+def editor(url, name, used, active, bonus, extra, batch_limit):
     st.markdown("### Новый клип")
     st.caption("01 Источник → 02 Настройки → 03 Готовые моменты")
     remaining = max(0, 2 + int(bonus) + extra - used)
@@ -249,20 +256,14 @@ def editor(url, name, used, active, bonus, extra):
         st.info("Бесплатные клипы закончились. Откройте раздел «Тарифы и оплата».")
         results_view()
         return
-    with st.container(border=True):
-        mode = st.radio("Источник", ["Файл", "Ссылка"], horizontal=True)
+    mode = st.radio("Источник", ["Файл", "Ссылка"], horizontal=True)
+    with st.form("clip_editor"):
         if mode == "Файл":
             source = st.file_uploader("Перетащите видео · до 500 МБ", type=["mp4", "mov", "mkv", "webm", "ts", "m4v", "avi"])
         else:
             source = st.text_input("YouTube / Twitch", placeholder="youtu.be/… или twitch.tv/videos/…").strip()
-            if source:
-                try:
-                    st.caption("Источник: " + canonical(source))
-                except ValueError as exc:
-                    st.warning(str(exc))
         st.caption("Готовая запись со звуком · длиннее 0 секунд и до 60 минут включительно · файл или ссылка до 500 МБ")
         a, b, c = st.columns(3)
-        batch_limit=plans.current(url,name)['max_batch']
         count = a.selectbox("Клипов за запуск", list(range(1, min(batch_limit, remaining if not active else batch_limit) + 1)))
         ratio = b.selectbox("Формат кадра", ["9:16", "1:1", "16:9"])
         quality = c.selectbox("Качество", ["720p", "1080p"])
@@ -272,8 +273,21 @@ def editor(url, name, used, active, bonus, extra):
             captions = st.checkbox("Встроить субтитры с подсветкой слов", value=True)
             st.caption("Оригинальный кадр сохраняется целиком на размытом фоне. SRT доступны даже без встроенных субтитров.")
         consent = st.checkbox("У меня есть права на обработку этой записи")
-        if st.button("Создать клипы →", type="primary", disabled=not source or not consent, use_container_width=True):
-            process(url, name, source, mode, count, ratio, quality, captions, seconds, language)
+        submitted = st.form_submit_button("Создать клипы →", type="primary", use_container_width=True)
+    if submitted:
+        if not source:
+            st.warning("Вставьте ссылку на видео." if mode == "Ссылка" else "Выберите видеофайл.")
+        elif not consent:
+            st.warning("Подтвердите права на обработку записи.")
+        else:
+            try:
+                with st.spinner("Проверяем запись и лимит клипов…"):
+                    process(url, name, source, mode, count, ratio, quality, captions, seconds, language)
+            except ValueError as exc:
+                st.error(str(exc))
+                if getattr(exc, "code", None):
+                    st.caption(f"Код диагностики: {exc.code}")
+                    logging.warning("Source download failed; code=%s", exc.code)
     results_view()
 
 
@@ -359,10 +373,18 @@ def studio():
         auth_screen(url)
         return
     name = ss.user
-    require_access(url, name)
-    used, active, until, bonus, extra = state(url, name)
-    entitlement=plans.current(url,name)
-    is_admin = owner(url, name)
+    from accounts import db
+    with db(url) as conn:
+        row = conn.execute("""SELECT a.used, coalesce(a.until_at>now(),false), a.until_at,
+            EXISTS(SELECT FROM studio_bonus WHERE uname=a.username), a.extra_clips,
+            EXISTS(SELECT FROM studio_owners WHERE uname=a.username), p.name, a.plan_batch
+            FROM clipper_accounts a JOIN tg_verified t ON t.username=a.username
+            LEFT JOIN studio_plans p ON p.key=a.plan_key
+            WHERE a.username=%s AND NOT a.blocked AND t.uid IS NOT NULL AND t.uid<>0""", (name,)).fetchone()
+    if not row:
+        raise ValueError("Доступ закрыт: войдите и подтвердите привязку Telegram.")
+    used, active, until, bonus, extra, is_admin, plan_name, batch_limit = row
+    entitlement = {"name": (plan_name or "PRO") if active else "STARTER"}
     sections = ["Студия", "История", "Тарифы и оплата", "Профиль"] + (["Админ-панель"] if is_admin else [])
     if ss.get("workspace_page") not in sections:
         ss.workspace_page = "Студия"
@@ -398,7 +420,7 @@ def studio():
         b.metric("Тариф", entitlement['name'])
         c.metric("Telegram", "Подтверждён")
         st.write("")
-        editor(url, name, used, active, bonus, extra)
+        editor(url, name, used, active, bonus, extra, batch_limit if active else 3)
     elif page == "История":
         rows = jobs.history(url, name)
         st.markdown("### История заданий")

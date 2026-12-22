@@ -51,6 +51,23 @@ def test_member_studio(monkeypatch,database):
     assert not at.exception and not at.error
 
 
+def test_submit_link(monkeypatch, database):
+    import source
+    calls = []
+    def download(link, folder, report):
+        calls.append(link)
+        report(.5)
+        raise source.SourceDownloadError("Тест загрузки", "SOURCE_HTTP_403")
+    monkeypatch.setattr(source, "download", download)
+    at = app(monkeypatch, database, "member")
+    next(r for r in at.radio if r.label == "Источник").set_value("Ссылка").run()
+    at.text_input[0].set_value("youtu.be/dQw4w9WgXcQ")
+    next(c for c in at.checkbox if "права" in c.label).check()
+    next(b for b in at.button if "Создать клипы" in b.label).click().run()
+    assert not at.exception and calls == ["youtu.be/dQw4w9WgXcQ"]
+    assert any("SOURCE_HTTP_403" in c.value for c in at.caption)
+
+
 def test_admin_sections(monkeypatch,database):
     at=app(monkeypatch,database,"owner")
     next(r for r in at.radio if r.label=="Навигация").set_value("Админ-панель").run()
