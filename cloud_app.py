@@ -11,7 +11,7 @@ import psycopg
 from accounts import login, prepare, restore, issue, renew, revoke, owner
 from session_bridge import browser_session
 from billing import setup, state, finish, offers
-from source import canonical, download, inspect_video,validate_duration,MAX_BYTES
+from source import canonical, download, inspect_video,validate_duration,MAX_BYTES, SourceDownloadError
 from tgcheck import prepare_tg, verified, send, confirm
 from access import require_access
 from engine import render, levels, candidates, select, srt
@@ -416,6 +416,12 @@ def studio():
 
 try:
     studio()
+except SourceDownloadError as exc:
+    logging.warning("Source download failed; code=%s", exc.code)
+    st.error(str(exc))
+    st.caption(f"Код диагностики: {exc.code}")
+    if st.button("Вернуться к созданию клипов"):
+        st.rerun()
 except ValueError as exc:
     st.error(str(exc))
     if st.session_state.get("user"):

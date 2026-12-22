@@ -13,6 +13,14 @@ MIN_DURATION = 0
 MAX_DURATION = 3600
 
 
+class SourceDownloadError(ValueError):
+    """A source failure, not an account/session failure."""
+
+    def __init__(self, message, code):
+        super().__init__(message)
+        self.code = code
+
+
 def validate_duration(duration):
     if not isinstance(duration,(int,float)) or not math.isfinite(duration) or not 0 < duration <= MAX_DURATION:
         raise ValueError("Нужна запись длиннее 0 секунд и не более 60 минут.")
@@ -105,12 +113,17 @@ def download(url, folder, progress=None):
             total = data.get("total_bytes") or data.get("total_bytes_estimate") or 0
             progress(min(.99, downloaded[filename] / total) if total else None)
 
+    runtimes = runtime_options()
+    if "youtube.com" in link and not runtimes:
+        raise SourceDownloadError(
+            "На сервере нет JS-runtime для YouTube. Установите Deno и перезапустите приложение.",
+            "JS_RUNTIME_MISSING")
     options = dict(outtmpl=str(folder / "record.%(ext)s"), noplaylist=True,
                    format="bv*[height<=720]+ba/b[height<=720]",
                    merge_output_format="mp4", match_filter=check, max_filesize=MAX_BYTES,
                    progress_hooks=[guard], socket_timeout=20, retries=3, fragment_retries=3,
                    extractor_retries=3, concurrent_fragment_downloads=1,
-                   js_runtimes=runtime_options(), quiet=True, noprogress=True)
+                   js_runtimes=runtimes, quiet=True, noprogress=True)
     try:
         with YoutubeDL(options) as dl:
             result = dl.extract_info(link, download=True)
@@ -118,15 +131,21 @@ def download(url, folder, progress=None):
                 raise ValueError("Запись пропущена: нужна публичная обработанная запись до 60 минут и до 500 МБ.")
     except DownloadError as exc:
         reason = str(exc).lower()
+        code = "SOURCE_DOWNLOAD_FAILED"
         if any(s in reason for s in ("private", "subscriber", "members", "not available", "404")):
             msg = "Запись закрыта, удалена или доступна только подписчикам. Выберите публичную запись либо файл."
         elif any(s in reason for s in ("403", "429", "sign in", "bot", "po token", "challenge")):
-            msg = "Площадка ограничила загрузку с этого сервера. Проверьте JS-runtime и актуальность yt-dlp в диагностике; если блокировка сохраняется, загрузите свой файл."
+            code = ("SOURCE_HTTP_403" if "403" in reason else
+                    "SOURCE_HTTP_429" if "429" in reason else "SOURCE_AUTH_CHALLENGE")
+            msg = ("Площадка ограничила загрузку с сервера. Это не ошибка ссылки или входа в Clipper. "
+                   "Администратору: проверьте версии yt-dlp, EJS и Deno и журналы Streamlit. "
+                   "Если блокируется IP облака, обновление кода не гарантирует доступ: "
+                   "загрузите видео файлом или используйте сервер с разрешённым доступом к площадке.")
         elif "format" in reason:
             msg = "Не найден доступный формат до 720p со звуком. Проверьте yt-dlp и JS-runtime либо загрузите MP4."
         else:
             msg = "Не удалось скачать запись. Проверьте публикацию и доступность видео, затем повторите или загрузите файл."
-        raise ValueError(msg) from None
+        raise SourceDownloadError(msg, code) from None
     files = [p for p in folder.glob("record.*") if p.suffix.lower() in (".mp4", ".mkv", ".webm", ".ts", ".mov")]
     if len(files) != 1 or not 0 < files[0].stat().st_size <= MAX_BYTES:
         raise ValueError("Не удалось получить видео до 500 МБ. Попробуйте загрузить файл.")

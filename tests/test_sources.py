@@ -80,3 +80,24 @@ def test_download_errors(monkeypatch, tmp_path, error, message):
     fake_downloader(monkeypatch, effect)
     with pytest.raises(ValueError, match=message):
         source.download("youtu.be/dQw4w9WgXcQ", tmp_path)
+
+
+@pytest.mark.parametrize("error, code", [
+    ("HTTP Error 403: Forbidden", "SOURCE_HTTP_403"),
+    ("HTTP Error 429", "SOURCE_HTTP_429"),
+    ("Sign in to confirm you are not a bot", "SOURCE_AUTH_CHALLENGE"),
+])
+def test_source_error_codes(monkeypatch, tmp_path, error, code):
+    def effect(opts):
+        raise DownloadError(error)
+    fake_downloader(monkeypatch, effect)
+    with pytest.raises(source.SourceDownloadError) as caught:
+        source.download("youtu.be/dQw4w9WgXcQ", tmp_path)
+    assert caught.value.code == code
+
+
+def test_missing_runtime(monkeypatch, tmp_path):
+    monkeypatch.setattr(source.shutil, "which", lambda name: "/bin/" + name if name in ("ffmpeg", "ffprobe") else None)
+    with pytest.raises(source.SourceDownloadError) as caught:
+        source.download("youtu.be/dQw4w9WgXcQ", tmp_path)
+    assert caught.value.code == "JS_RUNTIME_MISSING"
