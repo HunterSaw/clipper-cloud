@@ -58,6 +58,22 @@ def test_download_options_and_output(monkeypatch, tmp_path):
     assert source.download("youtu.be/dQw4w9WgXcQ", tmp_path).name == "record.mp4"
 
 
+def test_twitch_window(monkeypatch, tmp_path):
+    def effect(opts):
+        info = {"duration": 13342, "filesize": 5 * source.MAX_BYTES}
+        assert opts["match_filter"](info) is None
+        assert opts["match_filter"]({"duration": 13200})
+        assert opts["match_filter"](info) is None
+        assert list(opts["download_ranges"](info, None)) == [{"start_time": 13200, "end_time": 13342}]
+        (tmp_path / "record.mp4").write_bytes(b"clip")
+        return info
+    fake_downloader(monkeypatch, effect)
+    monkeypatch.setattr(source, "inspect_video", lambda p: 142)
+    source.download("twitch.tv/videos/2964994500", tmp_path, window=(13200,900))
+    with pytest.raises(ValueError):
+        source.download("twitch.tv/videos/2964994500", tmp_path, window=(0,3601))
+
+
 def test_long_twitch_recording(monkeypatch, tmp_path):
     def effect(opts):
         opts["match_filter"]({"duration": 13342})

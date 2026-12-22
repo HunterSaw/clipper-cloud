@@ -87,8 +87,12 @@ def runtime_options():
             if (path := shutil.which(name))}
 
 
-def download(url, folder, progress=None):
+def download(url, folder, progress=None, *, window=None):
     link = canonical(url)
+    if window is not None:
+        start, length = window
+        if not link.startswith("https://www.twitch.tv/videos/") or start < 0 or not 0 < length <= MAX_DURATION:
+            raise ValueError("Выберите участок записи Twitch длительностью до 60 минут.")
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         raise ValueError("На сервере не установлен FFmpeg. Обратитесь к администратору.")
 
@@ -102,6 +106,12 @@ def download(url, folder, progress=None):
         if info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming", "post_live"):
             return "Дождитесь окончания эфира и обработки записи площадкой."
         duration = info.get("duration")
+        if window is not None:
+            if incomplete and duration is None:
+                return None
+            if not isinstance(duration, (int, float)) or not math.isfinite(duration) or start >= duration:
+                return "Начало участка должно быть раньше конца записи Twitch."
+            return None
         if isinstance(duration, (int, float)) and math.isfinite(duration) and duration > MAX_DURATION:
             t = int(duration)
             return f"Длительность записи — {t//3600}:{t//60%60:02}:{t%60:02}. Лимит — 60 минут. Выберите более короткую запись."
@@ -133,18 +143,31 @@ def download(url, folder, progress=None):
                    progress_hooks=[guard], socket_timeout=20, retries=3, fragment_retries=3,
                    extractor_retries=3, concurrent_fragment_downloads=1,
                    js_runtimes=runtimes, quiet=True, noprogress=True)
+    if window is not None:
+        def ranges(info, ydl):
+            yield {"start_time": start, "end_time": min(start + length, info["duration"])}
+        options.update(download_ranges=ranges, format="b[height<=720][protocol^=m3u8]",
+                       external_downloader_args={"ffmpeg_o": ["-fs", str(MAX_BYTES)]})
+        options.pop("max_filesize")
+        if length > 1800:
+            options["format"] = "b[height<=480][protocol^=m3u8]/b[height<=720][protocol^=m3u8]"
     def fetch(opts):
         with YoutubeDL(opts) as dl:
             result = dl.extract_info(link, download=True)
             if rejected:
                 raise ValueError(rejected)
+            if window is not None and result:
+                expected = min(length, result["duration"] - start)
+                output = folder / "record.mp4"
+                if output.exists() and inspect_video(output) + 2 < expected:
+                    raise ValueError("Участок получен не полностью. Выберите меньшую длительность.")
             if result is None:
                 raise ValueError("Запись пропущена: нужна публичная обработанная запись до 60 минут и до 1 ГБ.")
     try:
         try:
             fetch(options)
         except DownloadError as first:
-            if "unable to download video data: http error 403" not in str(first).lower():
+            if window is not None or "unable to download video data: http error 403" not in str(first).lower():
                 raise
             # Isolate the alternative from incomplete streams; keep the shared size budget.
             alternate = folder / "combined"

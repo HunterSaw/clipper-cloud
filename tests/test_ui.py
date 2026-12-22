@@ -54,7 +54,8 @@ def test_member_studio(monkeypatch,database):
 def test_submit_link(monkeypatch, database):
     import source
     calls = []
-    def download(link, folder, report):
+    def download(link, folder, report, *, window):
+        assert window == (0, 900)
         calls.append(link)
         report(.5)
         raise source.SourceDownloadError("Тест загрузки", "SOURCE_HTTP_403")

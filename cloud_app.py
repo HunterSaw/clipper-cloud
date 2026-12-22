@@ -148,7 +148,7 @@ def auth_screen(url):
     legal()
 
 
-def process(url, name, source, mode, count, ratio, quality, captions, seconds, language, size):
+def process(url, name, source, mode, count, ratio, quality, captions, seconds, language, size, window=None):
     used, active, until, bonus, extra = state(url, name)
     entitlement=plans.current(url,name)
     if not isinstance(count,int) or not 1<=count<=entitlement['max_batch']:
@@ -187,8 +187,15 @@ def process(url, name, source, mode, count, ratio, quality, captions, seconds, l
                     if step > last:
                         bar.progress(step, "Скачиваем запись")
                         last = step
-                src = download(source, folder, report)
+                if window and label.startswith("https://www.twitch.tv/videos/"):
+                    bar.progress(2, "Загружаем выбранный участок Twitch…")
+                    src = download(source, folder, report, window=window)
+                else:
+                    window = None
+                    src = download(source, folder, report)
             t = inspect_video(src)
+            if window and t <= window[1] + 2:
+                t = min(t, window[1])
             validate_duration(t)
             bar.progress(12, "Распознаём речь")
             segs, _ = model(size).transcribe(str(src), word_timestamps=True, vad_filter=True,
@@ -211,7 +218,8 @@ def process(url, name, source, mode, count, ratio, quality, captions, seconds, l
                     from caption_edit import export
                     render(src, out, words, *clip, compact=quality == "720p", ratio=ratio, captions=False)
                     selected = [(a,b,w) for a,b,w in words if b>clip[0] and a<clip[1] and b>a]
-                    item = dict(clean=out.read_bytes(), start=clip[0], end=clip[1], ratio=ratio,
+                    offset = window[0] if window else 0
+                    item = dict(clean=out.read_bytes(), start=clip[0]+offset, end=clip[1]+offset, ratio=ratio,
                                 quality=quality, captions=captions, uid=f"{job_id}_{i}",
                                 timings=[(a-clip[0],b-clip[0]) for a,b,_ in selected])
                     export(item, "\n".join(" ".join(w.split()) for _,_,w in selected), 0.0)
@@ -222,7 +230,7 @@ def process(url, name, source, mode, count, ratio, quality, captions, seconds, l
                 if not data or not finish(url, name):
                     break
                 results.append(item)
-                meta.append({"start": clip[0], "end": clip[1], "ratio": ratio, "quality": quality})
+                meta.append({"start": item["start"], "end": item["end"], "ratio": ratio, "quality": quality})
                 st.session_state.batch = (count, results)
             if not results:
                 raise ValueError("Нет готовых клипов. Проверьте запись и остаток лимита.")
@@ -290,11 +298,17 @@ def editor(url, name, used, active, bonus, extra, batch_limit):
         return
     mode = st.radio("Источник", ["Файл", "Ссылка"], horizontal=True)
     with st.form("clip_editor"):
+        window = None
         if mode == "Файл":
             source = st.file_uploader("Перетащите видео · до 1 ГБ", type=["mp4", "mov", "mkv", "webm", "ts", "m4v", "avi"])
         else:
             source = st.text_input("Запись или клип Twitch", placeholder="twitch.tv/videos/… или clips.twitch.tv/…").strip()
-        st.caption("Готовая запись со звуком · длиннее 0 секунд и до 60 минут включительно · файл или ссылка до 1 ГБ")
+            st.caption("Для длинного стрима выберите участок. Например, 90 минут от начала — это 1:30:00. Публичные клипы загружаются целиком.")
+            start = st.number_input("Начало участка, мин от начала стрима", min_value=0, value=0, step=1)
+            length = st.slider("Длительность участка, мин", 1, 60, 15)
+            window = (start * 60, length * 60)
+            st.caption("Если запись закончится раньше, обработаем оставшуюся часть.")
+        st.caption("Файл или участок записи со звуком · до 60 минут и 1 ГБ")
         a, b, c = st.columns(3)
         count = a.selectbox("Клипов за запуск", list(range(1, min(batch_limit, remaining if not active else batch_limit) + 1)))
         ratio = b.selectbox("Формат кадра", ["9:16", "1:1", "16:9"])
@@ -316,7 +330,7 @@ def editor(url, name, used, active, bonus, extra, batch_limit):
         else:
             try:
                 with st.spinner("Проверяем запись и лимит клипов…"):
-                    process(url, name, source, mode, count, ratio, quality, captions, seconds, language, size)
+                    process(url, name, source, mode, count, ratio, quality, captions, seconds, language, size, window)
             except ValueError as exc:
                 st.error(str(exc))
                 if getattr(exc, "code", None):
