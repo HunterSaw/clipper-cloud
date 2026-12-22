@@ -8,7 +8,7 @@ from urllib.parse import urlsplit, parse_qs
 from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError
 
-MAX_BYTES = 500 * 1024**2
+MAX_BYTES = 1024**3
 MIN_DURATION = 0
 MAX_DURATION = 3600
 
@@ -101,14 +101,14 @@ def download(url, folder, progress=None):
             return "Нужна готовая запись длиннее 0 секунд и не более 60 минут."
         size = info.get("filesize")
         if size and size > MAX_BYTES:
-            return "Запись превышает 500 МБ. Загрузите сжатый файл."
+            return "Запись превышает 1 ГБ. Загрузите сжатый файл."
 
     downloaded = {}
     def guard(data):
         filename = data.get("filename", "stream")
         downloaded[filename] = data.get("downloaded_bytes", 0)
         if sum(downloaded.values()) > MAX_BYTES or sum(p.stat().st_size for p in folder.iterdir() if p.is_file()) > MAX_BYTES:
-            raise ValueError("Запись превышает 500 МБ. Загрузите сжатый файл.")
+            raise ValueError("Запись превышает 1 ГБ. Загрузите сжатый файл.")
         if progress and data.get("status") == "downloading":
             total = data.get("total_bytes") or data.get("total_bytes_estimate") or 0
             progress(min(.99, downloaded[filename] / total) if total else None)
@@ -128,7 +128,7 @@ def download(url, folder, progress=None):
         with YoutubeDL(opts) as dl:
             result = dl.extract_info(link, download=True)
             if result is None:
-                raise ValueError("Запись пропущена: нужна публичная обработанная запись до 60 минут и до 500 МБ.")
+                raise ValueError("Запись пропущена: нужна публичная обработанная запись до 60 минут и до 1 ГБ.")
     try:
         try:
             fetch(options)
@@ -165,5 +165,5 @@ def download(url, folder, progress=None):
         raise SourceDownloadError(msg, code) from None
     files = [p for p in folder.glob("record.*") if p.suffix.lower() in (".mp4", ".mkv", ".webm", ".ts", ".mov")]
     if len(files) != 1 or not 0 < files[0].stat().st_size <= MAX_BYTES:
-        raise ValueError("Не удалось получить видео до 500 МБ. Попробуйте загрузить файл.")
+        raise ValueError("Не удалось получить видео до 1 ГБ. Попробуйте загрузить файл.")
     return files[0]

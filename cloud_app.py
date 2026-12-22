@@ -175,7 +175,7 @@ def process(url, name, source, mode, count, ratio, quality, captions, seconds, l
             bar = st.progress(0, "Подготовка записи")
             if mode == "Файл":
                 if not 0<source.size <= MAX_BYTES:
-                    raise ValueError("Нужен непустой файл до 500 МБ. Сожмите запись.")
+                    raise ValueError("Нужен непустой файл до 1 ГБ. Сожмите запись.")
                 src = folder / ("input" + Path(source.name).suffix.lower())
                 src.write_bytes(source.getbuffer())
             else:
@@ -291,10 +291,10 @@ def editor(url, name, used, active, bonus, extra, batch_limit):
     mode = st.radio("Источник", ["Файл", "Ссылка"], horizontal=True)
     with st.form("clip_editor"):
         if mode == "Файл":
-            source = st.file_uploader("Перетащите видео · до 500 МБ", type=["mp4", "mov", "mkv", "webm", "ts", "m4v", "avi"])
+            source = st.file_uploader("Перетащите видео · до 1 ГБ", type=["mp4", "mov", "mkv", "webm", "ts", "m4v", "avi"])
         else:
             source = st.text_input("Запись или клип Twitch", placeholder="twitch.tv/videos/… или clips.twitch.tv/…").strip()
-        st.caption("Готовая запись со звуком · длиннее 0 секунд и до 60 минут включительно · файл или ссылка до 500 МБ")
+        st.caption("Готовая запись со звуком · длиннее 0 секунд и до 60 минут включительно · файл или ссылка до 1 ГБ")
         a, b, c = st.columns(3)
         count = a.selectbox("Клипов за запуск", list(range(1, min(batch_limit, remaining if not active else batch_limit) + 1)))
         ratio = b.selectbox("Формат кадра", ["9:16", "1:1", "16:9"])

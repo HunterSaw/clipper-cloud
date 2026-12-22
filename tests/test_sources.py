@@ -66,10 +66,12 @@ def test_skipped_download(monkeypatch, tmp_path):
 def test_size_guard(monkeypatch, tmp_path):
     def effect(opts):
         guard = opts["progress_hooks"][0]
+        assert opts["max_filesize"] == 1024**3
+        guard({"filename": "video", "downloaded_bytes": 1024**3})
         guard({"filename": "video", "downloaded_bytes": source.MAX_BYTES // 2 + 1})
         guard({"filename": "audio", "downloaded_bytes": source.MAX_BYTES // 2 + 1})
     fake_downloader(monkeypatch, effect)
-    with pytest.raises(ValueError, match="500"):
+    with pytest.raises(ValueError, match="1 ГБ"):
         source.download("youtu.be/dQw4w9WgXcQ", tmp_path)
 
 
