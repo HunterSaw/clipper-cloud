@@ -30,7 +30,7 @@ def report(url, actor, kind, search="", filter_by="Все"):
         if kind == "users":
             return c.execute("""SELECT a.username,a.created_at,a.used,a.extra_clips,a.until_at,a.blocked,
                 CASE WHEN a.until_at>now() THEN a.plan_key ELSE 'free' END AS plan_key,
-                CASE WHEN a.until_at>now() THEN a.plan_batch ELSE 3 END AS plan_batch,
+                CASE WHEN a.until_at>now() THEN a.plan_batch ELSE (SELECT batch FROM studio_limits WHERE id=1) END AS plan_batch,
                 t.uid AS telegram_id,t.linked_at,
                 EXISTS(SELECT 1 FROM studio_owners o WHERE o.uname=a.username) AS admin,
                 EXISTS(SELECT 1 FROM studio_bonus b WHERE b.uname=a.username) AS bonus

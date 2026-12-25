@@ -195,10 +195,10 @@ def process(url, name, source, mode, count, ratio, quality, captions, seconds, l
                     if window[1]>minutes*60:
                         raise ValueError(f"Выберите участок до {minutes} мин.")
                     bar.progress(2, "Загружаем выбранный участок Twitch…")
-                    src = download(source, folder, report, window=window)
+                    src = download(source, folder, report, window=window, byte_limit=mb*1024**2)
                 else:
                     window = None
-                    src = download(source, folder, report)
+                    src = download(source, folder, report, byte_limit=mb*1024**2)
             t = inspect_video(src)
             if window and t <= window[1] + 2:
                 t = min(t, window[1])
@@ -292,7 +292,7 @@ def results_view():
         for i, clip in enumerate(ready, 1):
             z.writestr(f"clipper_{i:02}.mp4", clip["data"])
             z.writestr(f"clipper_{i:02}.srt", clip["srt"])
-    st.download_button("Скачать всё ZIP · видео + субтитры", archive.getvalue(), "clipper_batch.zip", "application/zip", key="batch_zip")
+    st.download_button("Скачать всё ZIP · видео + субтитры", archive.getvalue(), "clipper_batch.zip", "application/zip", key="batch_zip", on_click="ignore")
     for i, clip in enumerate(ready, 1):
         with st.container(border=True):
             video, info = st.columns([1, 2])
@@ -338,8 +338,8 @@ def results_view():
             lo,hi=clip.get("bounds",(0,b-a))
             a,b=a+lo,a+hi
             info.caption(f"В оригинале: {int(a)//60}:{int(a)%60:02} — {int(b)//60}:{int(b)%60:02}")
-            info.download_button("Скачать MP4", clip["data"], f"clipper_{i:02}.mp4", "video/mp4", type="primary", key=f"mp4_{i}")
-            info.download_button("Субтитры SRT", clip["srt"], f"clipper_{i:02}.srt", "text/plain", key=f"srt_{i}")
+            info.download_button("Скачать MP4", clip["data"], f"clipper_{i:02}.mp4", "video/mp4", type="primary", key=f"mp4_{i}", on_click="ignore")
+            info.download_button("Субтитры SRT", clip["srt"], f"clipper_{i:02}.srt", "text/plain", key=f"srt_{i}", on_click="ignore")
 
 
 def editor(url, name, used, active, bonus, extra, batch_limit, free, minutes, mb):

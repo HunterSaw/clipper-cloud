@@ -175,14 +175,16 @@ def offers(url,name,bonus):
     from plans import catalog,current
     active=current(url,name)
     st.markdown("### Тарифы · покупка и продление")
-    st.caption("Все тарифы принимают записи до 60 минут. Продление — вручную, без автосписаний.")
+    with db(url) as conn:
+        free,batch,minutes,mb=conn.execute("SELECT free,batch,minutes,mb FROM studio_limits WHERE id=1").fetchone()
+    st.caption(f"Все тарифы: до {minutes} мин и {mb} МБ. Продление — вручную, без автосписаний.")
     available=catalog(url,name)
     cols=st.columns(1+len(available))
     with cols[0]:
         with st.container(border=True):
             st.subheader("STARTER")
             st.metric("Стоимость","Бесплатно")
-            st.write("2 клипа + бонусы")
+            st.write(f"Клипов: {free} + бонусы · до {batch} за запуск")
             st.caption("Все форматы кадра и субтитры. После расхода лимита выберите платный тариф.")
     for col,plan in zip(cols[1:],available):
         with col:

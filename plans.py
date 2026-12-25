@@ -33,7 +33,8 @@ def current(url,name):
             FROM clipper_accounts a LEFT JOIN studio_plans p ON p.key=a.plan_key
             WHERE username=%s""",(name,)).fetchone()
         if not row['active']:
-            return dict(key='free',name='STARTER',max_batch=3,until_at=None,active=False)
+            batch=c.execute("SELECT batch FROM studio_limits WHERE id=1").fetchone()["batch"]
+            return dict(key='free',name='STARTER',max_batch=batch,until_at=None,active=False)
         return dict(key=row['plan_key'],name=row['name'] or 'PRO',max_batch=row['plan_batch'],until_at=row['until_at'],active=True)
 
 

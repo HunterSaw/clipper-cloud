@@ -89,6 +89,15 @@ def test_skipped_download(monkeypatch, tmp_path):
         source.download("youtu.be/dQw4w9WgXcQ", tmp_path)
 
 
+def test_admin_download_limit(monkeypatch, tmp_path):
+    def effect(opts):
+        assert opts["external_downloader_args"]["ffmpeg_o"] == ["-fs", str(8*1024**2)]
+        opts["progress_hooks"][0]({"downloaded_bytes": 8*1024**2+1})
+    fake_downloader(monkeypatch, effect)
+    with pytest.raises(ValueError,match="8 МБ"):
+        source.download("twitch.tv/videos/123456",tmp_path,window=(0,60),byte_limit=8*1024**2)
+
+
 def test_size_guard(monkeypatch, tmp_path):
     def effect(opts):
         guard = opts["progress_hooks"][0]

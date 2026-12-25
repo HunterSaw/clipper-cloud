@@ -87,7 +87,9 @@ def runtime_options():
             if (path := shutil.which(name))}
 
 
-def download(url, folder, progress=None, *, window=None):
+def download(url, folder, progress=None, *, window=None, byte_limit=MAX_BYTES):
+    byte_limit = min(MAX_BYTES, byte_limit)
+    size_error = f"Запись превышает {byte_limit//1024**2} МБ. Выберите более короткий участок." if byte_limit < MAX_BYTES else "Запись превышает 1 ГБ. Загрузите сжатый файл."
     link = canonical(url)
     if window is not None:
         start, length = window
@@ -119,15 +121,15 @@ def download(url, folder, progress=None, *, window=None):
                                or not MIN_DURATION < duration <= MAX_DURATION):
             return "Нужна готовая запись длиннее 0 секунд и не более 60 минут."
         size = info.get("filesize")
-        if size and size > MAX_BYTES:
-            return "Запись превышает 1 ГБ. Загрузите сжатый файл."
+        if size and size > byte_limit:
+            return size_error
 
     downloaded = {}
     def guard(data):
         filename = data.get("filename", "stream")
         downloaded[filename] = data.get("downloaded_bytes", 0)
-        if sum(downloaded.values()) > MAX_BYTES or sum(p.stat().st_size for p in folder.iterdir() if p.is_file()) > MAX_BYTES:
-            raise ValueError("Запись превышает 1 ГБ. Загрузите сжатый файл.")
+        if sum(downloaded.values()) > byte_limit or sum(p.stat().st_size for p in folder.iterdir() if p.is_file()) > byte_limit:
+            raise ValueError(size_error)
         if progress and data.get("status") == "downloading":
             total = data.get("total_bytes") or data.get("total_bytes_estimate") or 0
             progress(min(.99, downloaded[filename] / total) if total else None)
@@ -139,7 +141,7 @@ def download(url, folder, progress=None, *, window=None):
             "JS_RUNTIME_MISSING")
     options = dict(outtmpl=str(folder / "record.%(ext)s"), noplaylist=True,
                    format="bv*[height<=720]+ba/b[height<=720]",
-                   merge_output_format="mp4", match_filter=check, max_filesize=MAX_BYTES,
+                   merge_output_format="mp4", match_filter=check, max_filesize=byte_limit,
                    progress_hooks=[guard], socket_timeout=20, retries=3, fragment_retries=3,
                    extractor_retries=3, concurrent_fragment_downloads=1,
                    js_runtimes=runtimes, quiet=True, noprogress=True)
@@ -147,7 +149,7 @@ def download(url, folder, progress=None, *, window=None):
         def ranges(info, ydl):
             yield {"start_time": start, "end_time": min(start + length, info["duration"])}
         options.update(download_ranges=ranges, format="b[height<=720][protocol^=m3u8]",
-                       external_downloader_args={"ffmpeg_o": ["-fs", str(MAX_BYTES)]})
+                       external_downloader_args={"ffmpeg_o": ["-fs", str(byte_limit)]})
         options.pop("max_filesize")
         if length > 1800:
             options["format"] = "b[height<=480][protocol^=m3u8]/b[height<=720][protocol^=m3u8]"
@@ -198,6 +200,8 @@ def download(url, folder, progress=None, *, window=None):
             msg = "Не удалось скачать запись. Проверьте публикацию и доступность видео, затем повторите или загрузите файл."
         raise SourceDownloadError(msg, code) from None
     files = [p for p in folder.glob("record.*") if p.suffix.lower() in (".mp4", ".mkv", ".webm", ".ts", ".mov")]
-    if len(files) != 1 or not 0 < files[0].stat().st_size <= MAX_BYTES:
-        raise ValueError("Не удалось получить видео до 1 ГБ. Попробуйте загрузить файл.")
+    if len(files) != 1 or not files[0].stat().st_size:
+        raise ValueError("Не удалось получить видео. Проверьте доступность записи или загрузите файл.")
+    if files[0].stat().st_size > byte_limit:
+        raise ValueError(size_error)
     return files[0]
