@@ -1,22 +1,20 @@
-"""Configuration module - reads secrets from environment variables with st.secrets fallback.
-All access is lazy (on first use) to allow entrypoint to create secrets.toml first."""
+"""Configuration module - reads secrets from st.secrets (Streamlit Cloud) with os.getenv fallback."""
 import os
 import streamlit as st
 
 
 def get_secret(key: str, default: str = "") -> str:
-    """Get secret from environment variable first, then st.secrets."""
-    env_val = os.getenv(key)
-    if env_val:
-        return env_val
+    """Get secret from st.secrets first (Streamlit Cloud), then os.getenv fallback."""
     try:
-        return st.secrets.get(key, default)
+        val = st.secrets.get(key)
+        if val:
+            return val
     except Exception:
-        return default
+        pass
+    return os.getenv(key, default)
 
 
 def get_secret_bool(key: str, default: bool = False) -> bool:
-    """Get secret as boolean."""
     val = get_secret(key, "").lower()
     if val in ("true", "1", "yes", "on"):
         return True
@@ -25,7 +23,6 @@ def get_secret_bool(key: str, default: bool = False) -> bool:
     return default
 
 
-# Lazy accessors - called on demand, not at import time
 def BOT_NAME() -> str:
     return get_secret("BOT_NAME")
 
@@ -67,15 +64,12 @@ def ROBOKASSA_PASSWORD2() -> str:
 
 
 def has_telegram_config() -> bool:
-    """Check if Telegram bot is configured."""
     return bool(BOT_NAME() and BOT_TOKEN())
 
 
 def has_ai_config() -> bool:
-    """Check if AI provider is configured."""
     return bool(AI_PROVIDER() and AI_API_KEY())
 
 
 def has_robokassa_config() -> bool:
-    """Check if Robokassa is configured."""
     return bool(ROBOKASSA_LOGIN() and ROBOKASSA_PASSWORD1() and ROBOKASSA_PASSWORD2())
