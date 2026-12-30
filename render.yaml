@@ -1,0 +1,45 @@
+services:
+  # Main web service
+  - type: web
+    name: clipper-cloud
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: starter  # Free tier available
+    region: frankfurt  # or oregon, singapore
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: clipper-db
+          property: connectionString
+      - key: BOT_NAME
+        sync: false
+      - key: BOT_TOKEN
+        sync: false
+      - key: APP_URL
+        fromService:
+          name: clipper-cloud
+          type: web
+          property: host
+          envVarKey: RENDER_EXTERNAL_URL
+      - key: STREAMLIT_SERVER_PORT
+        value: "8501"
+      - key: STREAMLIT_SERVER_ADDRESS
+        value: "0.0.0.0"
+    # Optional: auto-deploy on push
+    autoDeploy: true
+
+  # PostgreSQL database
+  - type: pserv
+    name: clipper-db
+    plan: starter  # Free tier available
+    region: frankfurt
+    postgresMajorVersion: 16
+    # Database will be created automatically
+    # Connection string available as DATABASE_URL in web service
+
+# Optional: Redis for background queue (production)
+# - type: redis
+#   name: clipper-redis
+#   plan: starter
+#   region: frankfurt
