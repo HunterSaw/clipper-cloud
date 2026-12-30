@@ -2,7 +2,6 @@
 FROM python:3.11-slim
 
 # System dependencies: ffmpeg, yt-dlp deps, OpenCV deps, build tools
-# libgl1-mesa-glx renamed to libgl1 in Debian trixie
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     libsm6 libxext6 libxrender-dev libglib2.0-0 libgl1 \
@@ -22,8 +21,8 @@ COPY . .
 # Create non-root user
 RUN useradd -m -u 1000 appuser && chown -R appuser:appuser /app
 
-# Create entrypoint script that generates secrets.toml from env vars
-RUN cat > /entrypoint.sh << 'EOF'
+# Create startup script that generates secrets.toml then runs streamlit
+RUN cat > /start.sh << 'EOF'
 #!/bin/bash
 set -e
 
@@ -50,10 +49,10 @@ cp /home/appuser/.streamlit/secrets.toml /app/.streamlit/secrets.toml
 # Fix ownership
 chown -R appuser:appuser /home/appuser/.streamlit /app/.streamlit
 
-# Execute the original command as appuser
-exec gosu appuser "$@"
+# Execute streamlit as appuser
+exec gosu appuser streamlit run cloud_app.py --server.port=8501 --server.address=0.0.0.0
 EOF
-chmod +x /entrypoint.sh
+chmod +x /start.sh
 
 # Install gosu for proper user switching
 RUN apt-get update && apt-get install -y --no-install-recommends gosu && rm -rf /var/lib/apt/lists/*
@@ -72,5 +71,4 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
 
 EXPOSE 8501
 
-ENTRYPOINT ["/entrypoint.sh"]
-CMD ["streamlit", "run", "cloud_app.py", "--server.port=8501", "--server.address=0.0.0.0"]
+CMD ["/start.sh"]
