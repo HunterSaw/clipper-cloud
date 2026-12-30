@@ -1,4 +1,5 @@
-"""Configuration module - reads secrets from environment variables with st.secrets fallback."""
+"""Configuration module - reads secrets from environment variables with st.secrets fallback.
+All access is lazy (on first use) to allow entrypoint to create secrets.toml first."""
 import os
 import streamlit as st
 
@@ -24,29 +25,57 @@ def get_secret_bool(key: str, default: bool = False) -> bool:
     return default
 
 
-# Convenience exports for common secrets
-BOT_NAME = get_secret("BOT_NAME")
-BOT_TOKEN = get_secret("BOT_TOKEN")
-APP_URL = get_secret("APP_URL")
-DATABASE_URL = get_secret("DATABASE_URL")
-AI_PROVIDER = get_secret("AI_PROVIDER", "ollama")
-AI_MODEL = get_secret("AI_MODEL", "llama3.1:8b")
-AI_API_KEY = get_secret("AI_API_KEY")
-ROBOKASSA_LOGIN = get_secret("ROBOKASSA_LOGIN")
-ROBOKASSA_PASSWORD1 = get_secret("ROBOKASSA_PASSWORD1")
-ROBOKASSA_PASSWORD2 = get_secret("ROBOKASSA_PASSWORD2")
+# Lazy accessors - called on demand, not at import time
+def BOT_NAME() -> str:
+    return get_secret("BOT_NAME")
+
+
+def BOT_TOKEN() -> str:
+    return get_secret("BOT_TOKEN")
+
+
+def APP_URL() -> str:
+    return get_secret("APP_URL")
+
+
+def DATABASE_URL() -> str:
+    return get_secret("DATABASE_URL")
+
+
+def AI_PROVIDER() -> str:
+    return get_secret("AI_PROVIDER", "ollama")
+
+
+def AI_MODEL() -> str:
+    return get_secret("AI_MODEL", "llama3.1:8b")
+
+
+def AI_API_KEY() -> str:
+    return get_secret("AI_API_KEY")
+
+
+def ROBOKASSA_LOGIN() -> str:
+    return get_secret("ROBOKASSA_LOGIN")
+
+
+def ROBOKASSA_PASSWORD1() -> str:
+    return get_secret("ROBOKASSA_PASSWORD1")
+
+
+def ROBOKASSA_PASSWORD2() -> str:
+    return get_secret("ROBOKASSA_PASSWORD2")
 
 
 def has_telegram_config() -> bool:
     """Check if Telegram bot is configured."""
-    return bool(BOT_NAME and BOT_TOKEN)
+    return bool(BOT_NAME() and BOT_TOKEN())
 
 
 def has_ai_config() -> bool:
     """Check if AI provider is configured."""
-    return bool(AI_PROVIDER and AI_API_KEY)
+    return bool(AI_PROVIDER() and AI_API_KEY())
 
 
 def has_robokassa_config() -> bool:
     """Check if Robokassa is configured."""
-    return bool(ROBOKASSA_LOGIN and ROBOKASSA_PASSWORD1 and ROBOKASSA_PASSWORD2)
+    return bool(ROBOKASSA_LOGIN() and ROBOKASSA_PASSWORD1() and ROBOKASSA_PASSWORD2())
