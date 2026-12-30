@@ -4,6 +4,8 @@ import streamlit as st
 from accounts import db
 from access import require_access, check_access
 
+import config
+
 import hashlib
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlencode
@@ -228,10 +230,10 @@ def offers(url,name,bonus):
         st.caption("Тот же тариф продлевается от текущей даты окончания. При повышении новый тариф действует с оплаты; остаток прежнего срока не переносится.")
         accepted=st.checkbox("Принимаю публичную оферту и условия выбранного тарифа")
         try:
-            payment(url,name,st.secrets,selection,accepted)
+            payment(url,name,config.get_secret,selection,accepted)
         except requests.RequestException:
             st.error("Нет подтверждения Robokassa. Повторите проверку позже, не оплачивайте повторно.")
     if not bonus:
         with st.expander("+1 клип за подписку на Telegram"):
             st.caption("Один раз на Telegram и аккаунт.")
-            telegram(url,name,st.secrets)
+            telegram(url,name,config.get_secret)

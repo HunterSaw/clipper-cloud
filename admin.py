@@ -2,10 +2,15 @@
 import csv
 import io
 import secrets
+import shutil
+from importlib.metadata import version
 from psycopg.rows import dict_row
 import streamlit as st
 from accounts import db, login
 from access import require_access, check_access
+
+import config
+from source import runtime_options
 
 
 def prepare_admin(url):
@@ -85,7 +90,7 @@ def moderate(url, actor, password, target, action, value, reason, request_id):
         elif action == "add_clips":
             c.execute("UPDATE clipper_accounts SET extra_clips=extra_clips+%s WHERE username=%s", (value, target))
         elif action == "reset_usage":
-            c.execute("UPDATE clipper_accounts SET used=0 WHERE username=%s", (target,))
+            c.execute("UPDATE clipper_accounts SET used=0 WHERE username=%s", (value, target))
         elif action in ("block", "unblock"):
             c.execute("UPDATE clipper_accounts SET blocked=%s WHERE username=%s", (action == "block", target))
         if action in ("block", "revoke_sessions"):
@@ -203,9 +208,6 @@ def panel(url, name):
     elif section == "Журнал":
         show_table(report(url, name, "audit"), "audit")
     else:
-        import shutil
-        from importlib.metadata import version
-        from source import runtime_options
-        checks = {"PostgreSQL": "Подключена", "FFmpeg": "Установлен" if shutil.which("ffmpeg") else "Не установлен", "FFprobe": "Установлен" if shutil.which("ffprobe") else "Не установлен", "JS-runtime": ", ".join(runtime_options()) or "Не установлен — YouTube может не работать", "yt-dlp": version("yt-dlp"), "Telegram": "Настроен" if all(st.secrets.get(k) for k in ("BOT_NAME", "BOT_TOKEN")) else "Нет настроек", "Robokassa": "Настроена" if all(st.secrets.get(k) for k in ("ROBOKASSA_LOGIN", "ROBOKASSA_PASSWORD1", "ROBOKASSA_PASSWORD2")) else "Нет настроек"}
+        checks = {"PostgreSQL": "Подключена", "FFmpeg": "Установлен" if shutil.which("ffmpeg") else "Не установлен", "FFprobe": "Установлен" if shutil.which("ffprobe") else "Не установлен", "JS-runtime": ", ".join(runtime_options()) or "Не установлен — YouTube может не работать", "yt-dlp": version("yt-dlp"), "Telegram": "Настроен" if all(config.get_secret(k) for k in ("BOT_NAME", "BOT_TOKEN")) else "Нет настроек", "Robokassa": "Настроена" if all(config.get_secret(k) for k in ("ROBOKASSA_LOGIN", "ROBOKASSA_PASSWORD1", "ROBOKASSA_PASSWORD2")) else "Нет настроек"}
         st.dataframe([{"Компонент": k, "Статус": v} for k, v in checks.items()], hide_index=True, use_container_width=True)
         st.caption("Диагностика не раскрывает секреты. Статус «настроен» не означает проверку доступа к внешнему API.")
