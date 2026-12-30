@@ -83,7 +83,7 @@ def authorize(url, name, remember):
 
 def tg_form(url, current=None):
     ss = st.session_state
-    if not all(config.get_secret(k) for k in ("BOT_NAME", "BOT_TOKEN")):
+    if not all(config.secrets.get(k) for k in ("BOT_NAME", "BOT_TOKEN")):
         st.error("Вход закрыт: администратор ещё не настроил Telegram-бота.")
         return
     key = "tg:" + (current or "new")
@@ -100,12 +100,12 @@ def tg_form(url, current=None):
             (ref_code, token_hash))
     st.caption("Один Telegram — один аккаунт. Номер телефона не нужен.")
     st.link_button("1. Открыть бота и нажать Start", "https://t.me/" +
-                   config.get_secret("BOT_NAME").strip().lstrip("@") + "?start=" + ref_code,
+                   config.secrets.get("BOT_NAME", "").strip().lstrip("@") + "?start=" + ref_code,
                    use_container_width=True)
     st.caption("Вернитесь сюда после Start и запросите код. Бот работает только с этим сайтом.")
     if st.button("2. Получить код в Telegram", key=key + ":send", use_container_width=True):
         try:
-            ss[key] = send(url, ref_code, config.get_secret)
+            ss[key] = send(url, ref_code, config.secrets)
         except ValueError as exc:
             st.error(str(exc))
     if key not in ss:
@@ -274,7 +274,7 @@ def process(url, name, source, mode, count, ratio, quality, captions, seconds, l
             if prompt and prompt.strip():
                 # AI-based clipping
                 try:
-                    clipper = create_clipper_from_config(config.get_secret)
+                    clipper = create_clipper_from_config(config.secrets)
                     ai_segments = clipper.find_clips(
                         words=words,
                         prompt=prompt.strip(),
@@ -375,11 +375,11 @@ def process(url, name, source, mode, count, ratio, quality, captions, seconds, l
                                         caption += f"\n⭐ {score}/100 — {reasons}"
                                     if clip.get("ai_reason"):
                                         caption += f"\n🤖 ИИ: {clip['ai_reason']}"
-                                    call(config.get_secret, "sendVideo", chat_id=uid, caption=caption, files=files, timeout=60)
+                                    call(config.secrets, "sendVideo", chat_id=uid, caption=caption, files=files, timeout=60)
                             finally:
                                 import os
                                 os.unlink(temp_path)
-                    call(config.get_secret, "sendMessage", chat_id=uid,
+                    call(config.secrets, "sendMessage", chat_id=uid,
                          text=f"✅ Clipper: готово {len(results)} из {count}. Все клипы отправлены выше.")
                 except Exception as e:
                     logging.warning("Telegram send failed: %s", e)
@@ -609,7 +609,7 @@ def _render_clips(ready, key_prefix=""):
 def results_view():
     # Try to load from persistent storage first, fall back to session_state
     if "batch" not in st.session_state and "clipper_user" in st.session_state:
-        url = config.get_secret("DATABASE_URL")
+        url = config.secrets.get("DATABASE_URL")
         name = st.session_state.clipper_user
         ready = _load_user_clips(url, name)
         if ready:
@@ -872,7 +872,7 @@ def studio():
     # Check for required secrets first
     missing_secrets = []
     for secret in ["DATABASE_URL", "BOT_NAME", "BOT_TOKEN"]:
-        if not config.get_secret(secret):
+        if not config.secrets.get(secret):
             missing_secrets.append(secret)
     
     if missing_secrets:
@@ -898,7 +898,7 @@ def studio():
         legal()
         return
     
-    url = config.get_secret("DATABASE_URL")
+    url = config.secrets.get("DATABASE_URL")
     
     # Test database connection early with detailed error
     try:
@@ -986,7 +986,7 @@ def studio():
             community.setup(conn)
         live_watch.setup(url)
         ss.schema_version = 4
-    monitor=live_watch.start(url,process,config.get_secret("BOT_TOKEN",""))
+    monitor=live_watch.start(url,process,config.secrets.get("BOT_TOKEN", ""))
     # A browser acknowledgement prevents reruns from discarding a cookie write.
     feedback=browser_session(ss.get('cookie_write')) or {}
     command=ss.get('cookie_write')
@@ -1121,7 +1121,7 @@ except ValueError as exc:
     st.error(str(exc))
     if st.session_state.get("user"):
         if st.button("Вернуться к входу"):
-            logout(config.get_secret("DATABASE_URL"))
+            logout(config.secrets.get("DATABASE_URL"))
 except psycopg.OperationalError as exc:
     logging.error("Database operational error: %s", exc)
     error_msg = str(exc)

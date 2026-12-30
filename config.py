@@ -23,6 +23,7 @@ def get_secret_bool(key: str, default: bool = False) -> bool:
     return default
 
 
+# Lazy accessors - called on demand, not at import time
 def BOT_NAME() -> str:
     return get_secret("BOT_NAME")
 
@@ -73,3 +74,26 @@ def has_ai_config() -> bool:
 
 def has_robokassa_config() -> bool:
     return bool(ROBOKASSA_LOGIN() and ROBOKASSA_PASSWORD1() and ROBOKASSA_PASSWORD2())
+
+
+# Dict-like wrapper for legacy code that expects secrets.get(key) or secrets["key"]
+class SecretsDict:
+    def __init__(self, getter):
+        self._getter = getter
+    
+    def get(self, key, default=""):
+        return self._getter(key, default)
+    
+    def __getitem__(self, key):
+        val = self._getter(key)
+        if val is None or val == "":
+            raise KeyError(key)
+        return val
+    
+    def __contains__(self, key):
+        val = self._getter(key)
+        return val is not None and val != ""
+
+
+# Pre-built instance for backward compatibility
+secrets = SecretsDict(get_secret)

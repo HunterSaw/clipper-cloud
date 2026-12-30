@@ -208,6 +208,6 @@ def panel(url, name):
     elif section == "Журнал":
         show_table(report(url, name, "audit"), "audit")
     else:
-        checks = {"PostgreSQL": "Подключена", "FFmpeg": "Установлен" if shutil.which("ffmpeg") else "Не установлен", "FFprobe": "Установлен" if shutil.which("ffprobe") else "Не установлен", "JS-runtime": ", ".join(runtime_options()) or "Не установлен — YouTube может не работать", "yt-dlp": version("yt-dlp"), "Telegram": "Настроен" if all(config.get_secret(k) for k in ("BOT_NAME", "BOT_TOKEN")) else "Нет настроек", "Robokassa": "Настроена" if all(config.get_secret(k) for k in ("ROBOKASSA_LOGIN", "ROBOKASSA_PASSWORD1", "ROBOKASSA_PASSWORD2")) else "Нет настроек"}
+        checks = {"PostgreSQL": "Подключена", "FFmpeg": "Установлен" if shutil.which("ffmpeg") else "Не установлен", "FFprobe": "Установлен" if shutil.which("ffprobe") else "Не установлен", "JS-runtime": ", ".join(runtime_options()) or "Не установлен — YouTube может не работать", "yt-dlp": version("yt-dlp"), "Telegram": "Настроен" if all(config.secrets.get(k) for k in ("BOT_NAME", "BOT_TOKEN")) else "Нет настроек", "Robokassa": "Настроена" if all(config.secrets.get(k) for k in ("ROBOKASSA_LOGIN", "ROBOKASSA_PASSWORD1", "ROBOKASSA_PASSWORD2")) else "Нет настроек"}
         st.dataframe([{"Компонент": k, "Статус": v} for k, v in checks.items()], hide_index=True, use_container_width=True)
         st.caption("Диагностика не раскрывает секреты. Статус «настроен» не означает проверку доступа к внешнему API.")
